@@ -42,14 +42,19 @@ export const helpdeskLogin = asyncHandler(
       throw new ApiError(401, "Password is wrong");
     }
 
-    const { accessToken, csrfToken } =
+    const { accessToken, refreshToken, csrfToken } =
       await import("../../Auth/Controllers/authController.js").then((m) =>
         m.handleAuthResponse(res, helpdesk, req),
       );
+    const { tokenService } = await import("../../Auth/Services/tokenService.js");
 
     res.json({
       accessToken,
+      refreshToken,
       csrfToken,
+      tokens: { accessToken, refreshToken, csrfToken },
+      accessTokenExpiresIn: tokenService.getAccessExpirySeconds(),
+      refreshTokenExpiresIn: tokenService.getRefreshExpirySeconds(),
       user: { id: helpdesk._id, name: helpdesk.name, role: "helpdesk" },
     });
   },

@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import crypto from "crypto";
 import SuperAdmin from "../Models/SuperAdmin.js";
 import { handleAuthResponse } from "./authController.js";
+import { tokenService } from "../Services/tokenService.js";
 import {
     recordFailedAttempt,
     clearFailedAttempts,
@@ -303,6 +304,8 @@ export const verifySuperAdminOtp = async (req: Request, res: Response) => {
             refreshToken,
             csrfToken,
             tokens: { accessToken, refreshToken, csrfToken },
+            accessTokenExpiresIn: tokenService.getAccessExpirySeconds(),
+            refreshTokenExpiresIn: tokenService.getRefreshExpirySeconds(),
             user: {
                 id: superAdmin._id.toString(),
                 name: superAdmin.name,

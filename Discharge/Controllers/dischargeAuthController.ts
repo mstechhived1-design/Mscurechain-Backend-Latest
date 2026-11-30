@@ -44,11 +44,15 @@ export const login = async (req: Request, res: Response) => {
       return res.status(401).json({ message: "Invalid credentials" });
     }
 
-    const { accessToken, csrfToken } = await handleAuthResponse(res, user, req);
+    const { accessToken, refreshToken, csrfToken } = await handleAuthResponse(res, user, req);
 
     return res.json({
       accessToken,
+      refreshToken,
       csrfToken,
+      tokens: { accessToken, refreshToken, csrfToken },
+      accessTokenExpiresIn: tokenService.getAccessExpirySeconds(),
+      refreshTokenExpiresIn: tokenService.getRefreshExpirySeconds(),
       user: {
         id: user._id,
         name: user.name,
