@@ -28,6 +28,36 @@ import sendEmail from "../../utils/sendEmail.js";
 const BCRYPT_SALT_ROUNDS = parseInt(process.env.BCRYPT_SALT_ROUNDS || "12", 10);
 const FORBIDDEN_PUBLIC_ROLES = ["super-admin", "superadmin", "admin"];
 const IS_PRODUCTION = process.env.NODE_ENV === "production";
+const REFRESH_GRACE_MS = 30_000;
+
+interface RefreshResultPayload {
+  accessToken: string;
+  refreshToken: string;
+  csrfToken: string;
+  tokens: { accessToken: string; refreshToken: string; csrfToken: string };
+  accessTokenExpiresIn: number;
+  refreshTokenExpiresIn: number;
+  hospitalId?: string | null;
+  role?: string | null;
+  remainingMs: number;
+}
+
+const inFlightRefreshMap = new Map<string, Promise<RefreshResultPayload>>();
+const rotatedRefreshGraceMap = new Map<string, { payload: RefreshResultPayload; rotatedAt: number }>();
+
+const isNativeClient = (req: Request): boolean => Boolean(
+  req.headers["x-client-platform"] === "desktop" ||
+  req.headers["x-client-platform"] === "mobile" ||
+  /MSCureChain|Tauri|AndroidBridge|Electron/i.test(req.headers["user-agent"] || "")
+);
+
+const extractRefreshTokenFromReq = (req: Request): string | undefined => {
+  if (req.cookies?.refreshToken) return req.cookies.refreshToken;
+  const suffixedRef = Object.keys(req.cookies || {}).find((k) => k.startsWith("refreshToken_"));
+  if (suffixedRef && req.cookies[suffixedRef]) return req.cookies[suffixedRef];
+  if (typeof req.body?.refreshToken === "string" && req.body.refreshToken) return req.body.refreshToken;
+  return undefined;
+};
 
 // Helper: sign tokens and handle cookies
 export const handleAuthResponse = async (res: Response, user: any, req: Request, hospitalIdOverride?: string | null) => {
@@ -44,11 +74,7 @@ export const handleAuthResponse = async (res: Response, user: any, req: Request,
 
   if (primaryHospital === "global") primaryHospital = null;
 
-  const isNative = Boolean(
-    req.headers['x-client-platform'] === 'desktop' || 
-    req.headers['x-client-platform'] === 'mobile' || 
-    /MSCureChain|Tauri|AndroidBridge|Electron/i.test(req.headers['user-agent'] || '')
-  );
+  const isNative = isNativeClient(req);
 
   const { accessToken, refreshToken } = tokenService.generateTokens({
     _id: userId,
@@ -62,19 +88,13 @@ export const handleAuthResponse = async (res: Response, user: any, req: Request,
   const now = new Date();
   const expiresAt = new Date(now.getTime() + tokenService.getRefreshExpiryMs(isNative));
 
-  // 1. Update Database (Refresh Token Array)
-  const MAX_TOKENS = parseInt(process.env.MAX_REFRESH_TOKENS_PER_USER || "5", 10);
-  let updatedTokens = (user.refreshTokens || []).filter((t: any) => new Date(t.expiresAt) > now);
+  // 1. Update Database (Refresh Token Array) — allow unlimited concurrent sessions across web/.exe/.apk
+  const updatedTokens = (user.refreshTokens || []).filter((t: any) => new Date(t.expiresAt) > now);
   updatedTokens.push({
     tokenHash: refreshTokenHash,
     createdAt: now,
     expiresAt: expiresAt
   });
-
-  // ✅ FIX: Enforce token cap — remove oldest entries beyond the limit
-  if (updatedTokens.length > MAX_TOKENS) {
-    updatedTokens = updatedTokens.slice(updatedTokens.length - MAX_TOKENS);
-  }
 
   user.refreshTokens = updatedTokens;
   await user.save();
@@ -100,9 +120,9 @@ export const handleAuthResponse = async (res: Response, user: any, req: Request,
   }
 
   // 3. Cookies
-  tokenService.setRefreshCookie(res, refreshToken, user.role, isNative);
-  tokenService.setAccessCookie(res, accessToken, primaryHospital, user.role, isNative);
-  tokenService.setCsrfCookie(res, csrfToken, primaryHospital, user.role, isNative);
+  tokenService.setRefreshCookie(res, refreshToken, user.role, isNative, req);
+  tokenService.setAccessCookie(res, accessToken, primaryHospital, user.role, isNative, req);
+  tokenService.setCsrfCookie(res, csrfToken, primaryHospital, user.role, isNative, req);
 
   logAudit(`Login Success`, { 
     userId: userId || "unknown", 
@@ -726,20 +746,44 @@ export const labLogin = roleLogin(["lab"]);
 export const pharmaLogin = roleLogin(["pharma-owner", "pharmacy", "pharmacist"]);
 
 export const refresh = async (req: Request, res: Response) => {
-  let oldRefreshToken = req.cookies.refreshToken;
-
-  if (!oldRefreshToken) {
-    const suffixedRef = Object.keys(req.cookies).find(k => k.startsWith("refreshToken_"));
-    if (suffixedRef) {
-      oldRefreshToken = req.cookies[suffixedRef];
-    }
-  }
+  const oldRefreshToken = extractRefreshTokenFromReq(req);
 
   if (!oldRefreshToken) {
     return res.status(401).json({ message: "Refresh token missing" });
   }
 
-  try {
+  const hashedOld = tokenService.hashToken(oldRefreshToken);
+  const respondWithRefreshed = (payload: RefreshResultPayload) => {
+    tokenService.setAccessCookie(res, payload.accessToken, payload.hospitalId, payload.role, true, req, payload.remainingMs);
+    tokenService.setRefreshCookie(res, payload.refreshToken, payload.role, true, req, payload.remainingMs);
+    tokenService.setCsrfCookie(res, payload.csrfToken, payload.hospitalId, payload.role, true, req, payload.remainingMs);
+    return res.json({
+      accessToken: payload.accessToken,
+      refreshToken: payload.refreshToken,
+      csrfToken: payload.csrfToken,
+      tokens: payload.tokens,
+      accessTokenExpiresIn: payload.accessTokenExpiresIn,
+      refreshTokenExpiresIn: payload.refreshTokenExpiresIn,
+    });
+  };
+
+  const cachedGrace = rotatedRefreshGraceMap.get(hashedOld);
+  if (cachedGrace && Date.now() - cachedGrace.rotatedAt < REFRESH_GRACE_MS) {
+    return respondWithRefreshed(cachedGrace.payload);
+  }
+
+  const existingPromise = inFlightRefreshMap.get(hashedOld);
+  if (existingPromise) {
+    try {
+      const payload = await existingPromise;
+      return respondWithRefreshed(payload);
+    } catch {
+      tokenService.clearCookies(res, undefined, undefined, req);
+      return res.status(401).json({ message: "Invalid or expired session" });
+    }
+  }
+
+  const rotationPromise = (async (): Promise<RefreshResultPayload> => {
     const payload = tokenService.verifyRefreshToken(oldRefreshToken);
     const { _id: userId, role } = payload;
 
@@ -753,86 +797,76 @@ export const refresh = async (req: Request, res: Response) => {
     }
 
     if (!user || user.status !== "active") {
-      tokenService.clearCookies(res);
-      return res.status(401).json({ message: "User not found or inactive" });
+      throw new Error("USER_INACTIVE");
     }
 
-    const hashedOld = tokenService.hashToken(oldRefreshToken);
     const now = new Date();
-    
-    // Auto Cleanup expired tokens while searching for the current one
     const validTokens = (user.refreshTokens || []).filter((t: any) => new Date(t.expiresAt) > now);
     const currentTokenValid = validTokens.find((t: any) => t.tokenHash === hashedOld);
 
     if (!currentTokenValid) {
-      user.refreshTokens = validTokens; // Save the cleaned up list even if this refresh fails
+      user.refreshTokens = validTokens;
       await user.save();
-      tokenService.clearCookies(res);
-      return res.status(401).json({ message: "Invalid refresh token" });
+      throw new Error("INVALID_REFRESH_TOKEN");
     }
 
-    // ✅ FIX 1: Generate NEW tokens BEFORE updating the DB, then:
-    //   a) Remove the OLD token hash (it's being rotated out)
-    //   b) Push the NEW token hash (so the next refresh finds it)
-    // Without this the old hash stays, new cookie is set, but next rotate can't find the new hash → 401.
-    const isNative = Boolean(
-      req.headers['x-client-platform'] === 'desktop' || 
-      req.headers['x-client-platform'] === 'mobile' || 
-      /MSCureChain|Tauri|AndroidBridge|Electron/i.test(req.headers['user-agent'] || '')
-    );
+    // Keep expiration anchored to original login date (1 year from login date).
+    const fixedExpiresAt = new Date(currentTokenValid.expiresAt);
+    const remainingMs = Math.max(60_000, fixedExpiresAt.getTime() - now.getTime());
+    const remainingSeconds = Math.max(60, Math.floor(remainingMs / 1000));
+    const isNative = isNativeClient(req);
 
     const { accessToken, refreshToken } = tokenService.generateTokens({
       _id: userId,
       role: user.role,
       hospitalId: payload.hospitalId,
       hospitals: user.hospitals || (user.hospital ? [user.hospital] : []),
-    }, isNative);
+    }, isNative, remainingSeconds);
 
     const newRefreshHash = tokenService.hashToken(refreshToken);
-    const newExpiresAt = new Date(now.getTime() + tokenService.getRefreshExpiryMs(isNative));
-    const MAX_TOKENS = parseInt(process.env.MAX_REFRESH_TOKENS_PER_USER || "5", 10);
 
-    // Remove old hash, add new hash
-    let rotatedTokens = validTokens.filter((t: any) => t.tokenHash !== hashedOld);
-    rotatedTokens.push({ tokenHash: newRefreshHash, createdAt: now, expiresAt: newExpiresAt });
-
-    // ✅ FIX 2: Enforce token cap
-    if (rotatedTokens.length > MAX_TOKENS) {
-      rotatedTokens = rotatedTokens.slice(rotatedTokens.length - MAX_TOKENS);
-    }
+    const rotatedTokens = validTokens.filter((t: any) => t.tokenHash !== hashedOld);
+    rotatedTokens.push({
+      tokenHash: newRefreshHash,
+      createdAt: currentTokenValid.createdAt || now,
+      expiresAt: fixedExpiresAt,
+    });
 
     user.refreshTokens = rotatedTokens;
     await user.save();
 
-    // ✅ FIX 3: Always issue a fresh CSRF token on rotate (prevent stale CSRF mismatch)
-    const { v4: uuidv4Refresh } = await import("uuid");
-    const newCsrfToken = uuidv4Refresh();
-
-    tokenService.setAccessCookie(res, accessToken, payload.hospitalId, user.role, isNative);
-    tokenService.setRefreshCookie(res, refreshToken, user.role, isNative);
-    tokenService.setCsrfCookie(res, newCsrfToken, payload.hospitalId, user.role, isNative);
-
-    return res.json({
+    const newCsrfToken = uuidv4();
+    const resultPayload: RefreshResultPayload = {
       accessToken,
       refreshToken,
       csrfToken: newCsrfToken,
-      // Also nest under tokens for backward-compat with older client code
       tokens: { accessToken, refreshToken, csrfToken: newCsrfToken },
-      accessTokenExpiresIn: tokenService.getAccessExpirySeconds(isNative),
-      refreshTokenExpiresIn: tokenService.getRefreshExpirySeconds(isNative)
-    });
-  } catch (err: any) {
-    tokenService.clearCookies(res);
+      accessTokenExpiresIn: remainingSeconds,
+      refreshTokenExpiresIn: remainingSeconds,
+      hospitalId: payload.hospitalId,
+      role: user.role,
+      remainingMs,
+    };
+
+    rotatedRefreshGraceMap.set(hashedOld, { payload: resultPayload, rotatedAt: Date.now() });
+    setTimeout(() => rotatedRefreshGraceMap.delete(hashedOld), REFRESH_GRACE_MS).unref?.();
+    return resultPayload;
+  })();
+
+  inFlightRefreshMap.set(hashedOld, rotationPromise);
+  try {
+    const resultPayload = await rotationPromise;
+    return respondWithRefreshed(resultPayload);
+  } catch {
+    tokenService.clearCookies(res, undefined, undefined, req);
     return res.status(401).json({ message: "Invalid or expired session" });
+  } finally {
+    inFlightRefreshMap.delete(hashedOld);
   }
 };
 
 export const logout = async (req: Request, res: Response) => {
-  let refreshToken = req.cookies.refreshToken;
-  if (!refreshToken) {
-      const suffixedRef = Object.keys(req.cookies).find(k => k.startsWith("refreshToken_"));
-      if (suffixedRef) refreshToken = req.cookies[suffixedRef];
-  }
+  const refreshToken = extractRefreshTokenFromReq(req);
 
   if (refreshToken) {
     try {
@@ -889,13 +923,13 @@ export const logout = async (req: Request, res: Response) => {
         console.error("Failed to update AuthLog on logout:", logErr);
       }
 
-      tokenService.clearCookies(res, payload.hospitalId, role);
+      tokenService.clearCookies(res, payload.hospitalId, role, req);
       logAudit("Logout Success", { userId, role });
     } catch (err) {
-      tokenService.clearCookies(res);
+      tokenService.clearCookies(res, undefined, undefined, req);
     }
   } else {
-    tokenService.clearCookies(res);
+    tokenService.clearCookies(res, undefined, undefined, req);
   }
   res.status(204).send();
 };

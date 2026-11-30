@@ -17,11 +17,14 @@ const IS_PRODUCTION = process.env.NODE_ENV === "production";
  * TOKEN SERVICE - Simple & Stable
  * Centralises JWT signing/verification and cookie management.
  *
- * Architecture:
- *  - Access token  : 30 min · httpOnly: true  · Secure · SameSite=Lax
- *  - Refresh token : 7 d    · httpOnly: true  · Secure · SameSite=Strict
- *  - CSRF token    : 7 d    · httpOnly: false · Secure · SameSite=Lax (JS reads it)
+ * Architecture (Unified 1-year / 365d session from login across Web, .exe & .apk):
+ *  - Access token  : 365 d  · httpOnly: false (readable for Bearer header recovery)
+ *  - Refresh token : 365 d  · httpOnly: true  · SameSite=None+Secure on HTTPS cross-site
+ *  - CSRF token    : 365 d  · httpOnly: false · JS reads it
  */
+const YEAR_IN_MS = 365 * 86_400 * 1_000;
+const YEAR_IN_SECONDS = 365 * 86_400;
+
 class TokenService {
   private readonly ACCESS_SECRET: string;
   private readonly REFRESH_SECRET: string;
@@ -59,13 +62,15 @@ class TokenService {
       this.REFRESH_SECRET = jwtRefreshSecret;
     }
 
-    this.ACCESS_EXPIRY  = process.env.ACCESS_TOKEN_EXPIRY_DEFAULT || "30m";
-    this.REFRESH_EXPIRY = process.env.REFRESH_TOKEN_EXPIRY        || "7d";
+    // Unified 365d session lifetime across web, desktop (.exe), and mobile (.apk)
+    // unless explicitly overridden via SESSION_EXPIRY_OVERRIDE.
+    this.ACCESS_EXPIRY  = process.env.SESSION_EXPIRY_OVERRIDE || "365d";
+    this.REFRESH_EXPIRY = process.env.SESSION_EXPIRY_OVERRIDE || "365d";
   }
 
   // ─── Token generation ────────────────────────────────────────────────────
 
-  generateTokens(payload: TokenPayload, isNative = false) {
+  generateTokens(payload: TokenPayload, _isNative = false, customExpirySeconds?: number) {
     const enriched = {
       ...payload,
       id:  payload._id,   // copy _id → id for legacy middleware
@@ -73,9 +78,8 @@ class TokenService {
       aud: this.AUDIENCE,
     };
 
-    // For desktop (.exe) and mobile (.apk) staff environments, keep tokens long-lived (365 days)
-    const accessExpiry = isNative ? "365d" : this.ACCESS_EXPIRY;
-    const refreshExpiry = isNative ? "365d" : this.REFRESH_EXPIRY;
+    const accessExpiry = customExpirySeconds ? Math.max(60, Math.floor(customExpirySeconds)) : this.ACCESS_EXPIRY;
+    const refreshExpiry = customExpirySeconds ? Math.max(60, Math.floor(customExpirySeconds)) : this.REFRESH_EXPIRY;
 
     const accessToken = jwt.sign(enriched, this.ACCESS_SECRET, {
       expiresIn: accessExpiry as any,
@@ -130,22 +134,46 @@ class TokenService {
 
   // ─── Cookie management ───────────────────────────────────────────────────
 
-  setRefreshCookie(res: Response, token: string, role?: string | null, isNative = false) {
-    const domain  = process.env.COOKIE_DOMAIN;
-    const isLocal = !domain || domain.includes("localhost") || domain.includes("127.0.0.1");
-    
-    // ✅ CROSS-BROWSER FIX: Safari/Firefox often reject 'Secure' on http even for localhost.
-    const secure  = IS_PRODUCTION && !isLocal;
-    const maxAge  = isNative ? 365 * 86_400 * 1_000 : this.parseExpiryToMs(this.REFRESH_EXPIRY);
+  private buildCookieOptions(
+    httpOnly: boolean,
+    maxAge: number,
+    req?: Request
+  ) {
+    const domain = process.env.COOKIE_DOMAIN;
+    const host = (req?.headers?.host || req?.hostname || "").toLowerCase();
+    const origin = String(req?.headers?.origin || "").toLowerCase();
+    const isLocalHost =
+      (!host && (!domain || domain.includes("localhost") || domain.includes("127.0.0.1"))) ||
+      host.includes("localhost") ||
+      host.includes("127.0.0.1");
+    const isHttps =
+      Boolean(req?.secure) ||
+      String(req?.headers?.["x-forwarded-proto"] || "").toLowerCase().includes("https") ||
+      origin.startsWith("https://");
 
-    const options = {
-      httpOnly: true,
-      secure:   secure,
-      sameSite: "lax" as const, // Changed from strict for better multi-port dev stability
-      maxAge:   maxAge,
-      path:     "/",
+    const secure = !isLocalHost && (IS_PRODUCTION || isHttps);
+    const sameSite: "none" | "lax" = secure ? "none" : "lax";
+
+    return {
+      httpOnly,
+      secure,
+      sameSite,
+      maxAge,
+      path: "/",
       ...(domain && { domain }),
     };
+  }
+
+  setRefreshCookie(
+    res: Response,
+    token: string,
+    role?: string | null,
+    _isNative = false,
+    req?: Request,
+    customExpiryMs?: number
+  ) {
+    const maxAge = customExpiryMs ?? this.parseExpiryToMs(this.REFRESH_EXPIRY);
+    const options = this.buildCookieOptions(true, maxAge, req);
 
     res.cookie("refreshToken", token, options);
     if (role) {
@@ -158,25 +186,13 @@ class TokenService {
     token:      string,
     hospitalId?: string | null,
     role?:       string | null,
-    isNative = false
+    _isNative = false,
+    req?:       Request,
+    customExpiryMs?: number
   ) {
-    const domain  = process.env.COOKIE_DOMAIN;
-    const isLocal = !domain || domain.includes("localhost") || domain.includes("127.0.0.1");
-    const secure  = IS_PRODUCTION && !isLocal;
-    const maxAge  = isNative ? 365 * 86_400 * 1_000 : this.parseExpiryToMs(this.ACCESS_EXPIRY);
-
-    const options = {
-      // ✅ FIX (Bug 4): Access token MUST be httpOnly:false.
-      // The client-side apiClient reads it via document.cookie when cachedToken
-      // is lost on page reload. httpOnly:true makes it invisible to JS, causing
-      // repeated refresh loops and session drops after backend-direct token rotation.
-      httpOnly: false,
-      secure:   secure,
-      sameSite: "lax" as const,
-      maxAge:   maxAge,
-      path:     "/",
-      ...(domain && { domain }),
-    };
+    // Access token MUST be httpOnly:false so apiClient can read it for Bearer recovery.
+    const maxAge = customExpiryMs ?? this.parseExpiryToMs(this.ACCESS_EXPIRY);
+    const options = this.buildCookieOptions(false, maxAge, req);
 
     res.cookie("accessToken", token, options);
     if (hospitalId && hospitalId !== "global") {
@@ -192,21 +208,12 @@ class TokenService {
     token:      string,
     hospitalId?: string | null,
     role?:       string | null,
-    isNative = false
+    _isNative = false,
+    req?:       Request,
+    customExpiryMs?: number
   ) {
-    const domain  = process.env.COOKIE_DOMAIN;
-    const isLocal = !domain || domain.includes("localhost") || domain.includes("127.0.0.1");
-    const secure  = IS_PRODUCTION && !isLocal;
-    const maxAge  = isNative ? 365 * 86_400 * 1_000 : this.parseExpiryToMs(this.REFRESH_EXPIRY);
-
-    const options = {
-      httpOnly: false, // Normal cookie for CSRF as requested
-      secure:   secure,
-      sameSite: "lax" as const,
-      maxAge:   maxAge,
-      path:     "/",
-      ...(domain && { domain }),
-    };
+    const maxAge = customExpiryMs ?? this.parseExpiryToMs(this.REFRESH_EXPIRY);
+    const options = this.buildCookieOptions(false, maxAge, req);
 
     res.cookie("csrf_token", token, options);
     if (hospitalId && hospitalId !== "global") {
@@ -220,10 +227,10 @@ class TokenService {
   clearCookies(
     res:        Response,
     hospitalId?: string | null,
-    role?:       string | null
+    role?:       string | null,
+    req?:       Request
   ) {
-    const domain  = process.env.COOKIE_DOMAIN;
-    const options = { path: "/", ...(domain && { domain }) };
+    const { maxAge: _ignored, httpOnly: _h, ...options } = this.buildCookieOptions(false, 0, req);
 
     res.clearCookie("refreshToken",  options);
     res.clearCookie("csrf_token",    options);
@@ -244,9 +251,9 @@ class TokenService {
 
   // ─── Expiry helpers ──────────────────────────────────────────────────────
 
-  getRefreshExpiryMs(isNative = false):      number { return isNative ? 365 * 86_400 * 1_000 : this.parseExpiryToMs(this.REFRESH_EXPIRY); }
-  getRefreshExpirySeconds(isNative = false): number { return Math.floor(this.getRefreshExpiryMs(isNative) / 1000); }
-  getAccessExpirySeconds(isNative = false):  number { return isNative ? 365 * 86_400 : Math.floor(this.parseExpiryToMs(this.ACCESS_EXPIRY) / 1000); }
+  getRefreshExpiryMs(_isNative = false):      number { return this.parseExpiryToMs(this.REFRESH_EXPIRY); }
+  getRefreshExpirySeconds(_isNative = false): number { return Math.floor(this.getRefreshExpiryMs() / 1000); }
+  getAccessExpirySeconds(_isNative = false):  number { return Math.floor(this.parseExpiryToMs(this.ACCESS_EXPIRY) / 1000); }
 
   private parseExpiryToMs(expiry: string): number {
     const unit  = expiry.slice(-1);
@@ -256,7 +263,7 @@ class TokenService {
       case "m": return value * 60 * 1_000;
       case "h": return value * 3_600 * 1_000;
       case "d": return value * 86_400 * 1_000;
-      default:  return 15 * 60 * 1_000;
+      default:  return YEAR_IN_MS || (YEAR_IN_SECONDS * 1_000);
     }
   }
 }

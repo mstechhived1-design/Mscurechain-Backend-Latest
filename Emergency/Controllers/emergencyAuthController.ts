@@ -72,19 +72,20 @@ export const login = async (req: Request, res: Response) => {
         // Ensure hospitals array exists even for personnel tied to a single hospital
         authDoc.hospitals = personnel.hospital ? [(personnel.hospital as any)._id || personnel.hospital] : [];
 
-        const { accessToken, csrfToken } = await handleAuthResponse(res, authDoc, req, hospitalId);
-
+        const { accessToken, refreshToken, csrfToken } = await handleAuthResponse(res, authDoc, req, hospitalId);
 
         console.log("✅ SESSION INITIATED for:", personnel.employeeId);
 
         return res.json({
             accessToken,
-            refreshToken: undefined, // in cookie
+            refreshToken,
             tokens: {
                 accessToken,
-                refreshToken: undefined // in cookie
+                refreshToken
             },
             csrfToken,
+            accessTokenExpiresIn: tokenService.getAccessExpirySeconds(),
+            refreshTokenExpiresIn: tokenService.getRefreshExpirySeconds(),
             user: {
                 id: personnel._id,
                 name: personnel.name,
@@ -101,9 +102,12 @@ export const login = async (req: Request, res: Response) => {
     }
 };
 
-// Refresh Token (Centralized logic via cookies)
+// Refresh Token (Centralized logic via cookies + body fallback)
 export const refresh = async (req: Request, res: Response) => {
-    const oldRefreshToken = req.cookies.refreshToken;
+    const oldRefreshToken =
+        req.cookies?.refreshToken ||
+        req.cookies?.refreshToken_ambulance ||
+        (typeof req.body?.refreshToken === "string" ? req.body.refreshToken : undefined);
     
     if (!oldRefreshToken)
         return res.status(401).json({ message: "No refresh token provided" });
@@ -114,7 +118,7 @@ export const refresh = async (req: Request, res: Response) => {
 
         const personnel = await (AmbulancePersonnel.findById(userId) as any).unscoped();
         if (!personnel || personnel.status !== "active") {
-            tokenService.clearCookies(res);
+            tokenService.clearCookies(res, undefined, "ambulance", req);
             return res.status(401).json({ message: "Account unavailable" });
         }
 
@@ -128,35 +132,40 @@ export const refresh = async (req: Request, res: Response) => {
         if (!currentTokenValid) {
             personnel.refreshTokens = validTokens;
             await personnel.save();
-            tokenService.clearCookies(res);
+            tokenService.clearCookies(res, payload.hospitalId, "ambulance", req);
             return res.status(401).json({ message: "Invalid session" });
         }
 
-        personnel.refreshTokens = validTokens;
-        await personnel.save();
+        const fixedExpiresAt = new Date(currentTokenValid.expiresAt);
+        const remainingMs = Math.max(60_000, fixedExpiresAt.getTime() - now.getTime());
+        const remainingSeconds = Math.max(60, Math.floor(remainingMs / 1000));
 
         const { accessToken } = tokenService.generateTokens({
             _id: userId,
             role: "ambulance",
             hospitalId: payload.hospitalId,
             hospitals: payload.hospitals
-        });
+        }, true, remainingSeconds);
 
-        tokenService.setAccessCookie(res, accessToken, payload.hospitalId, "ambulance");
+        personnel.refreshTokens = validTokens;
+        await personnel.save();
+
+        tokenService.setAccessCookie(res, accessToken, payload.hospitalId, "ambulance", true, req, remainingMs);
 
         return res.json({ 
             accessToken, 
             csrfToken: req.cookies.csrf_token || req.headers["x-csrf-token"],
-            accessTokenExpiresIn: tokenService.getAccessExpirySeconds()
+            accessTokenExpiresIn: remainingSeconds,
+            refreshTokenExpiresIn: remainingSeconds
         });
     } catch (err) {
-        tokenService.clearCookies(res);
+        tokenService.clearCookies(res, undefined, "ambulance", req);
         res.status(401).json({ message: "Invalid session" });
     }
 };
 
 export const logout = async (req: Request, res: Response) => {
-    const refreshToken = req.cookies.refreshToken;
+    const refreshToken = req.cookies?.refreshToken || req.cookies?.refreshToken_ambulance;
     
     if (refreshToken) {
         try {
@@ -168,14 +177,14 @@ export const logout = async (req: Request, res: Response) => {
                 { $pull: { refreshTokens: { tokenHash: hashedToken } } }
             ) as any).unscoped();
 
-            tokenService.clearCookies(res);
+            tokenService.clearCookies(res, payload.hospitalId, "ambulance", req);
             res.status(204).send();
         } catch (err) {
-            tokenService.clearCookies(res);
+            tokenService.clearCookies(res, undefined, "ambulance", req);
             res.status(204).send();
         }
     } else {
-        tokenService.clearCookies(res);
+        tokenService.clearCookies(res, undefined, "ambulance", req);
         res.status(204).send();
     }
 };
