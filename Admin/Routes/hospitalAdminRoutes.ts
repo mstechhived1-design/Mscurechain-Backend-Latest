@@ -106,6 +106,10 @@ router.use(autoInvalidateCache);
 router.get("/health", healthCheck);
 router.get("/metrics", metricsEndpoint);
 
+const PHARMA_ROLES = ["pharma-owner", "pharmacy", "pharma", "pharmacist"];
+const hospitalAdminLicenseCheck = checkPortalLicense("hospitalAdmin");
+const pharmacyLicenseCheck = checkPortalLicense("pharmacy");
+
 // Middleware: All routes here require hospital-admin, super-admin, admin, doctor, helpdesk, or nurse.
 // Most routes are for viewing, modification is restricted below.
 router.use(protect);
@@ -123,7 +127,7 @@ router.use(
     "masterhelpdesk",
     "nurse",
     "hr",
-    "pharma-owner", // allow pharmacy to read nurses list
+    ...PHARMA_ROLES, // allow pharmacy access to permitted hospital endpoints
     "lab",
     "lab-technician",
   ),
@@ -132,7 +136,13 @@ router.use(
 // ✅ MULTI-TENANCY: Resolve and Require Tenant Context
 router.use(resolveTenant);
 router.use(requireTenant);
-router.use(checkPortalLicense("hospitalAdmin"));
+router.use((req, res, next) => {
+  const role = (req as any).user?.role?.trim().toLowerCase();
+  if (role && PHARMA_ROLES.includes(role)) {
+    return pharmacyLicenseCheck(req, res, next);
+  }
+  return hospitalAdminLicenseCheck(req, res, next);
+});
 
 // ✅ SCALABLE PERFORMANCE: Optimized Caching Strategies
 // Dashboard & Stats with hyper-dynamic TTL (10-30s)
@@ -192,6 +202,7 @@ router.get(
     "nurse",
     "helpdesk",
     "masterhelpdesk",
+    ...PHARMA_ROLES,
   ),
   cacheMiddleware(30),
   getDoctorPerformanceDetailed,
@@ -221,6 +232,7 @@ router.get(
     "nurse",
     "helpdesk",
     "masterhelpdesk",
+    ...PHARMA_ROLES,
   ),
   getDoctorPharmaAudit,
 );

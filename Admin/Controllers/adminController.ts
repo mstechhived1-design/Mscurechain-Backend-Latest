@@ -34,9 +34,12 @@ const getRequesterHospitalId = async (req: Request): Promise<string | null> => {
   const requester = (req as any).user;
   if (!requester) return null;
 
-  // 1. Direct from user profile (Hardened multi-tenancy)
+  // 1. Direct from user profile or verified tenant context (Hardened multi-tenancy)
   if (requester.hospital) {
     return requester.hospital.toString();
+  }
+  if ((req as any).hospitalId) {
+    return (req as any).hospitalId.toString();
   }
 
   // 2. Fallback to StaffProfile
@@ -50,6 +53,19 @@ const getRequesterHospitalId = async (req: Request): Promise<string | null> => {
     .lean();
   if (profile?.hospital) {
     return profile.hospital.toString();
+  }
+
+  // 2b. Fallback to PharmaProfile for pharmacy accounts without User.hospital populated
+  const pharmaProfile = await (
+    PharmaProfile.findOne({
+      user: requester._id || requester.id,
+    }) as any
+  )
+    .unscoped()
+    .select("hospital")
+    .lean();
+  if (pharmaProfile?.hospital) {
+    return pharmaProfile.hospital.toString();
   }
 
   // 3. Fallback to query/header ONLY for super-admins or global roles
