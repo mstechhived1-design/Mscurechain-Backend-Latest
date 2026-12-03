@@ -3,6 +3,7 @@ import WalkInPatient from '../Models/WalkInPatient.js';
 import DirectLabOrder from '../Models/DirectLabOrder.js';
 import LabTest from '../Models/LabTest.js';
 import labService from '../../services/lab.service.js';
+import { resolveDiscountMeta } from '../../utils/discountMeta.js';
 
 /**
  * Register a walk-in patient
@@ -69,6 +70,8 @@ export const createDirectLabOrder = async (req: Request, res: Response): Promise
             testIds,
             sampleType,
             discount,
+            discountName,
+            discountReason,
             paymentMethod,
             referredBy,
             notes
@@ -98,7 +101,20 @@ export const createDirectLabOrder = async (req: Request, res: Response): Promise
 
         // Calculate total amount
         const totalAmount = tests.reduce((sum, test) => sum + (test.price || 0), 0);
-        const discountAmount = discount || 0;
+        const discountAmount = Number(discount || 0);
+        const {
+            discountName: resolvedDiscountName,
+            discountReason: resolvedDiscountReason,
+            error: discountError,
+        } = resolveDiscountMeta(
+            discountAmount,
+            { discountName, discountReason },
+            (req as any).user,
+        );
+        if (discountError) {
+            res.status(400).json({ message: discountError });
+            return;
+        }
         const finalAmount = Math.max(0, totalAmount - discountAmount);
 
         // Create order with tests
@@ -114,6 +130,8 @@ export const createDirectLabOrder = async (req: Request, res: Response): Promise
             })),
             totalAmount,
             discount: discountAmount,
+            discountName: resolvedDiscountName,
+            discountReason: resolvedDiscountReason,
             finalAmount,
             paymentStatus: 'pending',
             paymentMethod,

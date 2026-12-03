@@ -29,6 +29,7 @@ import BedOccupancy from "../../IPD/Models/BedOccupancy.js";
 import Bed from "../../IPD/Models/Bed.js";
 import { generateMrn } from "../../utils/idGenerator.js";
 import { formatPatientDisplayName } from "../../utils/identityResolver.js";
+import { resolveDiscountMeta } from "../../utils/discountMeta.js";
 
 // 1. Create Order (Step 2: Patient comes to Lab)
 export const createLabOrder = async (req: Request, res: Response) => {
@@ -38,7 +39,9 @@ export const createLabOrder = async (req: Request, res: Response) => {
     patientDetails,
     items,
     subtotal,
+    discount,
     discountAmount,
+    discountName,
     discountReason,
     totalAmount,
     finalAmount,
@@ -49,7 +52,20 @@ export const createLabOrder = async (req: Request, res: Response) => {
     balance,
     referredBy,
   } = req.body;
-  const actualAmount = finalAmount || totalAmount;
+  const resolvedDiscount = Number(discountAmount ?? discount ?? 0);
+  const {
+    discountName: resolvedDiscountName,
+    discountReason: resolvedDiscountReason,
+    error: discountError,
+  } = resolveDiscountMeta(
+    resolvedDiscount,
+    { discountName, discountReason },
+    (req as any).user,
+  );
+  if (discountError) {
+    return res.status(400).json({ message: discountError });
+  }
+  const actualAmount = finalAmount ?? totalAmount;
   let currentHospital = (req as any).tenantId;
 
   let order: any = null;
@@ -416,9 +432,10 @@ export const createLabOrder = async (req: Request, res: Response) => {
         admission: admissionObjectId,
         tests: tests as any,
         status: "prescribed",
-        subtotal: subtotal !== undefined ? Number(subtotal) : actualAmount,
-        discountAmount: discountAmount !== undefined ? Number(discountAmount) : 0,
-        discountReason: discountReason || undefined,
+        subtotal: subtotal !== undefined ? Number(subtotal) : (totalAmount !== undefined ? Number(totalAmount) : actualAmount),
+        discountAmount: resolvedDiscount,
+        discountName: resolvedDiscountName,
+        discountReason: resolvedDiscountReason,
         totalAmount: actualAmount,
         paymentStatus: "paid",
         hospital: currentHospital,
@@ -443,6 +460,7 @@ export const createLabOrder = async (req: Request, res: Response) => {
       hospital: hospitalId,
       subtotal: order.subtotal || order.totalAmount,
       discountAmount: order.discountAmount || 0,
+      discountName: order.discountName || undefined,
       discountReason: order.discountReason || undefined,
       amount: order.totalAmount,
       type: "lab_test",
@@ -901,7 +919,29 @@ export const notifyDoctorResults = async (req: Request, res: Response) => {
 // 4. Finalize Order & Billing (Step 3 -> 4)
 export const finalizeOrder = async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { totalAmount, items, patientDetails } = req.body;
+  const {
+    totalAmount,
+    subtotal,
+    discount,
+    discountAmount,
+    discountName,
+    discountReason,
+    items,
+    patientDetails,
+  } = req.body;
+  const resolvedDiscount = Number(discountAmount ?? discount ?? 0);
+  const {
+    discountName: resolvedDiscountName,
+    discountReason: resolvedDiscountReason,
+    error: discountError,
+  } = resolveDiscountMeta(
+    resolvedDiscount,
+    { discountName, discountReason },
+    (req as any).user,
+  );
+  if (discountError) {
+    return res.status(400).json({ message: discountError });
+  }
 
   try {
     let order;
@@ -942,6 +982,18 @@ export const finalizeOrder = async (req: Request, res: Response) => {
     }
 
     // Update billing details if provided
+    if (subtotal !== undefined) {
+      order.subtotal = Number(subtotal);
+    }
+    if (discountAmount !== undefined || discount !== undefined) {
+      order.discountAmount = resolvedDiscount;
+    }
+    if (resolvedDiscountName !== undefined) {
+      order.discountName = resolvedDiscountName;
+    }
+    if (resolvedDiscountReason !== undefined) {
+      order.discountReason = resolvedDiscountReason;
+    }
     if (totalAmount !== undefined) {
       order.totalAmount = totalAmount;
     }
@@ -1037,6 +1089,10 @@ export const finalizeOrder = async (req: Request, res: Response) => {
         user: order.patient,
         userModel: "Patient",
         hospital: txHospital,
+        subtotal: order.subtotal || order.totalAmount,
+        discountAmount: order.discountAmount || 0,
+        discountName: order.discountName || undefined,
+        discountReason: order.discountReason || undefined,
         amount: order.totalAmount,
         type: "lab_test",
         status: "pending",
@@ -1052,6 +1108,10 @@ export const finalizeOrder = async (req: Request, res: Response) => {
     } else {
       // Update existing transaction amount if it changed
       if (totalAmount !== undefined && transaction.status === "pending") {
+        if (order.subtotal !== undefined) transaction.subtotal = order.subtotal;
+        if (order.discountAmount !== undefined) transaction.discountAmount = order.discountAmount;
+        if (order.discountName !== undefined) transaction.discountName = order.discountName;
+        if (order.discountReason !== undefined) transaction.discountReason = order.discountReason;
         transaction.amount = totalAmount;
         transaction.balance = totalAmount;
         await transaction.save();
@@ -1420,7 +1480,7 @@ export const getAllInvoices = async (req: Request, res: Response) => {
         .populate({
           path: "referenceId", // LabOrder
           model: "LabOrder",
-          select: "tests totalAmount status patient doctor honorific ageUnit", // also select doctor for refDoctor
+          select: "tests totalAmount subtotal discountAmount discountName discountReason status patient doctor honorific ageUnit", // also select doctor for refDoctor
           populate: [
             {
               path: "tests.test",
@@ -1578,8 +1638,11 @@ export const getAllInvoices = async (req: Request, res: Response) => {
           patientType: inv.patientType || "opd",
         },
         items: items,
-        totalAmount: inv.amount,
-        discount: 0,
+        totalAmount: inv.subtotal ?? (inv.referenceId as any)?.subtotal ?? inv.amount,
+        discount: inv.discountAmount ?? (inv.referenceId as any)?.discountAmount ?? 0,
+        discountAmount: inv.discountAmount ?? (inv.referenceId as any)?.discountAmount ?? 0,
+        discountName: inv.discountName || (inv.referenceId as any)?.discountName || "",
+        discountReason: inv.discountReason || (inv.referenceId as any)?.discountReason || "",
         finalAmount: inv.amount, // Added for frontend compatibility
         paidAmount: inv.paidAmount !== undefined ? inv.paidAmount : (inv.status === "completed" ? inv.amount : 0),
         balance: inv.balance !== undefined ? inv.balance : (inv.status === "completed" ? 0 : inv.amount),

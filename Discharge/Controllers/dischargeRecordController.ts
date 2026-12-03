@@ -6,6 +6,7 @@ import User from "../../Auth/Models/User.js";
 import { createNotification } from "../../Notification/Controllers/notificationController.js";
 import PendingDischarge from "../Models/PendingDischarge.js";
 import { formatPatientDisplayName } from "../../utils/identityResolver.js";
+import { resolveDiscountMeta } from "../../utils/discountMeta.js";
 
 // Helper function to send discharge notifications
 const sendDischargeNotifications = async (req: any, dischargeData: any) => {
@@ -211,6 +212,35 @@ export const dischargeRecordController = {
         req.body.dischargeAdviceAt ||
         null;
 
+      const admissionForDiscount = await (
+        IPDAdmission.findOne({ admissionId: req.body.admissionId }) as any
+      )
+        .unscoped()
+        .select("discountDetails")
+        .lean();
+
+      const incomingDiscountAmt = Number(
+        req.body.discountAmount ??
+          req.body.discount ??
+          admissionForDiscount?.discountDetails?.amount ??
+          0,
+      );
+      const fallbackDiscountBody = {
+        discountName:
+          req.body.discountName ?? admissionForDiscount?.discountDetails?.name,
+        discountReason:
+          req.body.discountReason ??
+          admissionForDiscount?.discountDetails?.reason,
+      };
+      const {
+        discountName: resolvedDiscountName,
+        discountReason: resolvedDiscountReason,
+        error: discountError,
+      } = resolveDiscountMeta(incomingDiscountAmt, fallbackDiscountBody, req.user);
+      if (discountError) {
+        return res.status(400).json({ success: false, message: discountError });
+      }
+
       const recordData = {
         ...req.body,
         hospital: hospitalId,
@@ -219,6 +249,9 @@ export const dischargeRecordController = {
         status: "completed",
         paymentSettledAt: new Date(),
         dischargeAdviceAt, // ✅ NABH TAT: clock started when doctor advised discharge
+        discountAmount: incomingDiscountAmt,
+        discountName: resolvedDiscountName,
+        discountReason: resolvedDiscountReason,
         // NEW FINANCIAL CALCULATIONS
         remainingAmount: Math.round(Number(req.body.totalBillAmount || 0) - Number(req.body.advanceAmount || 0)),
         totalPaidAmount: Math.round(Number(req.body.advanceAmount || 0) + Number(req.body.finalPayment || 0)),
@@ -263,6 +296,10 @@ export const dischargeRecordController = {
         await new Transaction({
           user: admission?.patient || req.user._id,
           hospital: hospitalId,
+          subtotal: Number(req.body.totalBillAmount || settlementAmt),
+          discountAmount: incomingDiscountAmt,
+          discountName: resolvedDiscountName,
+          discountReason: resolvedDiscountReason,
           amount: settlementAmt,
           type: "ipd_final_settlement",
           status: "completed",

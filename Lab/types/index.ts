@@ -126,6 +126,7 @@ export interface ILabOrder extends Document {
     | "Delivered";
   subtotal?: number;
   discountAmount?: number;
+  discountName?: string;
   discountReason?: string;
   totalAmount: number;
   paymentStatus: "pending" | "paid";

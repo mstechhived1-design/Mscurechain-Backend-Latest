@@ -75,7 +75,8 @@ const labOrderSchema = new Schema<ILabOrder>(
     },
     subtotal: { type: Number },
     discountAmount: { type: Number, default: 0 },
-    discountReason: { type: String },
+    discountName: { type: String, trim: true },
+    discountReason: { type: String, trim: true },
     totalAmount: { type: Number, required: true },
     paymentStatus: {
       type: String,

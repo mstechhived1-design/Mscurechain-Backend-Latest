@@ -13,6 +13,7 @@ import mongoose from "mongoose";
 import redisService from "../../config/redis.js";
 import { generatePharmaId } from "../utils/idGenerator.js";
 import { formatPatientDisplayName } from "../../utils/identityResolver.js";
+import { resolveDiscountMeta } from "../../utils/discountMeta.js";
 
 export const getInvoices = async (req: PharmaRequest, res: Response) => {
   try {
@@ -747,6 +748,17 @@ export const createInvoice = async (req: PharmaRequest, res: Response) => {
 
     const netPayable = Math.round(subTotal - discountTotal); // Sum of MRPs after item discounts
 
+    const {
+      discountName: resolvedDiscountName,
+      discountReason: resolvedDiscountReason,
+      error: discountError,
+    } = resolveDiscountMeta(discountTotal, req.body, req.user);
+    if (discountError) {
+      await session.abortTransaction();
+      session.endSession();
+      return res.status(400).json({ message: discountError });
+    }
+
     // Mixed Payment Validation
     if (mode === "MIXED") {
       if (!paymentDetails)
@@ -859,6 +871,8 @@ export const createInvoice = async (req: PharmaRequest, res: Response) => {
           items: processedItems,
           subTotal,
           discountTotal,
+          discountName: resolvedDiscountName,
+          discountReason: resolvedDiscountReason,
           taxTotal,
           netPayable,
           roundOff: Math.round(roundOff * 100) / 100,
@@ -1355,6 +1369,8 @@ export const updateInvoicePatient = async (req: PharmaRequest, res: Response) =>
       balance,
       items,
       subTotal,
+      discountTotal,
+      discount,
       taxTotal,
       netPayable,
       paymentDetails,
@@ -1388,6 +1404,31 @@ export const updateInvoicePatient = async (req: PharmaRequest, res: Response) =>
       if (doctorName !== undefined) invoice.doctorName = String(doctorName).trim();
       if (mrn !== undefined) invoice.mrn = String(mrn).trim();
       if (honorific !== undefined) invoice.honorific = String(honorific).trim();
+
+      const hasDiscountInput =
+        discountTotal !== undefined || discount !== undefined;
+      if (hasDiscountInput) {
+        invoice.discountTotal = Math.max(0, Number(discountTotal ?? discount) || 0);
+      }
+
+      if (
+        hasDiscountInput ||
+        req.body.discountName !== undefined ||
+        req.body.discountReason !== undefined
+      ) {
+        const effectiveDiscount = Number(invoice.discountTotal || 0);
+        const discMeta = resolveDiscountMeta(effectiveDiscount, req.body, req.user);
+        if (discMeta.error) {
+          return res.status(400).json({ success: false, message: discMeta.error });
+        }
+        if (effectiveDiscount > 0) {
+          invoice.discountName = discMeta.discountName;
+          invoice.discountReason = discMeta.discountReason;
+        } else {
+          invoice.discountName = undefined;
+          invoice.discountReason = undefined;
+        }
+      }
 
       const billDateRaw = date || createdAt || invoiceDate;
       let newBillDate: Date | null = null;
@@ -1427,7 +1468,10 @@ export const updateInvoicePatient = async (req: PharmaRequest, res: Response) =>
         const calculatedSubTotal = subTotal !== undefined ? Number(subTotal) : invoice.items.reduce((sum, it) => sum + it.amount, 0);
         invoice.subTotal = calculatedSubTotal;
         if (taxTotal !== undefined) invoice.taxTotal = Number(taxTotal);
-        invoice.netPayable = netPayable !== undefined ? Number(netPayable) : Math.round(calculatedSubTotal + (invoice.taxTotal || 0));
+        invoice.netPayable =
+          netPayable !== undefined
+            ? Number(netPayable)
+            : Math.max(0, Math.round(calculatedSubTotal - (invoice.discountTotal || 0)));
 
         if (status === "PAID" || invoice.status === "PAID") {
           invoice.paid = invoice.netPayable;
@@ -1440,6 +1484,14 @@ export const updateInvoicePatient = async (req: PharmaRequest, res: Response) =>
           invoice.paid = 0;
         }
       } else {
+        if (netPayable !== undefined) {
+          invoice.netPayable = Number(netPayable);
+        } else if (hasDiscountInput) {
+          invoice.netPayable = Math.max(
+            0,
+            Math.round((invoice.subTotal || 0) - (invoice.discountTotal || 0))
+          );
+        }
         if (status === "PAID") {
           invoice.paid = invoice.netPayable;
           invoice.balance = 0;
@@ -1485,6 +1537,9 @@ export const updateInvoicePatient = async (req: PharmaRequest, res: Response) =>
               customerPhone: invoice.customerPhone,
               amount: invoice.paid,
               paidAmount: invoice.paid,
+              discount: invoice.discountTotal || 0,
+              discountName: invoice.discountName,
+              discountReason: invoice.discountReason,
               paymentMode: validPaymentMode,
               status: "completed",
               date: newBillDate || invoice.createdAt || new Date(),

@@ -402,6 +402,8 @@ export const getIPDFinalBill = async (req: Request, res: Response) => {
         grandTotal,
         returnCredits,
         discount,
+        discountName: breakdown.financials?.discountName || "",
+        discountReason: breakdown.financials?.discountReason || "",
         netAmount,
         totalPaid,
         balance,

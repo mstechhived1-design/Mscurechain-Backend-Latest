@@ -56,7 +56,8 @@ export interface IIPDAdmission extends Document {
   balanceDue?: number; // Outstanding amount (Charges - Settlements)
   discountDetails?: {
     amount: number;
-    reason: string;
+    name?: string;
+    reason?: string;
     approvedBy: Types.ObjectId;
   };
   isBillLocked?: boolean; // Post-settlement lock

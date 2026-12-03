@@ -4,7 +4,7 @@ import DoctorProfile from "../../Doctor/Models/DoctorProfile.js";
 import Hospital from "../../Hospital/Models/Hospital.js";
 import HospitalCounter from "../../Hospital/Models/HospitalCounter.js";
 import User from "../../Auth/Models/User.js";
-import PatientProfile from "../../Patient/Models/PatientProfile.js";
+import PatientProfile, { normalizeProfileGender } from "../../Patient/Models/PatientProfile.js";
 import Patient from "../../Patient/Models/Patient.js";
 import {
   getMasterHelpdeskAppointments,
@@ -33,6 +33,7 @@ import {
   generateReceiptNumber,
 } from "../../utils/idGenerator.js";
 import MobileAppointment from "../Models/MobileAppointment.js";
+import { resolveDiscountMeta } from "../../utils/discountMeta.js";
 
 dotenv.config();
 
@@ -932,6 +933,10 @@ export const bookAppointment = asyncHandler(
           }
         }
 
+        if ((patientProfile as any).gender !== undefined) {
+          patientProfile.gender = normalizeProfileGender((patientProfile as any).gender);
+        }
+
         await patientProfile.save();
       }
 
@@ -1069,6 +1074,14 @@ export const bookAppointment = asyncHandler(
       const incomingDiscountType = bookingReq.body.discountType || bookingReq.body.payment?.discountType || "flat";
       const incomingDiscountValue = Number(bookingReq.body.discountValue ?? bookingReq.body.payment?.discountValue ?? incomingDiscount);
       const incomingFee = Number(bookingReq.body.fee ?? bookingReq.body.totalBillAmount ?? bookingReq.body.originalAmount ?? bookingReq.body.payment?.fee ?? bookingReq.body.payment?.totalBillAmount ?? bookingReq.body.payment?.originalAmount ?? (finalAmount + incomingDiscount));
+      const {
+        discountName: resolvedDiscountName,
+        discountReason: resolvedDiscountReason,
+        error: discountError,
+      } = resolveDiscountMeta(incomingDiscount, bookingReq.body, bookingReq.user);
+      if (discountError) {
+        return res.status(400).json({ message: discountError });
+      }
 
       const appointment = await Appointment.create({
         token_number: generatedTokenNumber,
@@ -1112,6 +1125,8 @@ export const bookAppointment = asyncHandler(
         discount: incomingDiscount,
         discountType: incomingDiscountType,
         discountValue: incomingDiscountValue,
+        discountName: resolvedDiscountName,
+        discountReason: resolvedDiscountReason,
         payment: {
           amount: finalAmount,
           fee: incomingFee,
@@ -1120,6 +1135,8 @@ export const bookAppointment = asyncHandler(
           discount: incomingDiscount,
           discountType: incomingDiscountType,
           discountValue: incomingDiscountValue,
+          discountName: resolvedDiscountName,
+          discountReason: resolvedDiscountReason,
           paymentMethod: finalPaymentMethod,
           paymentStatus: finalPaymentStatus,
           receiptNumber: receiptNumber, // Store generated receipt number
@@ -1168,6 +1185,8 @@ export const bookAppointment = asyncHandler(
           hospital: targetHospitalId,
           subtotal: incomingFee,
           discountAmount: incomingDiscount,
+          discountName: resolvedDiscountName,
+          discountReason: resolvedDiscountReason,
           amount: finalAmount,
           paidAmount: (finalPaymentStatus === "Paid" || finalPaymentStatus === "paid") ? finalAmount : 0,
           type:
@@ -2704,6 +2723,8 @@ export const editAppointment = asyncHandler(
       amount,
       discount,
       discountType,
+      discountName,
+      discountReason,
       paymentStatus,
       paymentMethod,
       paymentMode,
@@ -2763,6 +2784,14 @@ export const editAppointment = asyncHandler(
     if (amount !== undefined) appointment.amount = Number(amount);
     if (discount !== undefined) appointment.discount = Number(discount);
     if (discountType !== undefined) appointment.discountType = discountType;
+    if (discountName !== undefined) appointment.discountName = discountName ? String(discountName).trim() : undefined;
+    if (discountReason !== undefined) appointment.discountReason = discountReason ? String(discountReason).trim() : undefined;
+    if (appointment.payment) {
+      if (discount !== undefined) appointment.payment.discount = Number(discount);
+      if (discountType !== undefined) appointment.payment.discountType = discountType;
+      if (discountName !== undefined) appointment.payment.discountName = discountName ? String(discountName).trim() : undefined;
+      if (discountReason !== undefined) appointment.payment.discountReason = discountReason ? String(discountReason).trim() : undefined;
+    }
     if (paymentStatus) appointment.paymentStatus = paymentStatus;
     if (paymentMethod || paymentMode) {
       appointment.paymentMethod = paymentMethod || paymentMode;

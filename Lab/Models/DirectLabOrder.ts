@@ -21,6 +21,8 @@ export interface IDirectLabOrder extends Document {
   }[];
   totalAmount: number;
   discount: number;
+  discountName?: string;
+  discountReason?: string;
   finalAmount: number;
   paymentStatus: "pending" | "paid";
   paymentMethod?: "cash" | "card" | "upi" | "online";
@@ -91,6 +93,8 @@ const directLabOrderSchema = new Schema<IDirectLabOrder>(
     ],
     totalAmount: { type: Number, required: true },
     discount: { type: Number, default: 0 },
+    discountName: { type: String, trim: true },
+    discountReason: { type: String, trim: true },
     finalAmount: { type: Number, required: true },
     paymentStatus: {
       type: String,

@@ -9,6 +9,8 @@ export interface ITransactionReport extends Document {
     totalPaid: number;
     balance: number;
     discount?: number;
+    discountName?: string;
+    discountReason?: string;
   };
   generatedBy: string;
   date: Date;
@@ -42,6 +44,8 @@ const transactionReportSchema = new Schema<ITransactionReport>({
     totalPaid: { type: Number, required: true },
     balance: { type: Number, required: true },
     discount: { type: Number, default: 0 },
+    discountName: { type: String, trim: true },
+    discountReason: { type: String, trim: true },
   },
   generatedBy: {
     type: String,

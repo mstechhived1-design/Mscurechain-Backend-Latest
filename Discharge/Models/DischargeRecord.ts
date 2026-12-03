@@ -82,6 +82,8 @@ export interface IDischargeRecord extends Document {
   bedChargesTotal?: number; // Granular Breakdown
   extraChargesTotal?: number; // Granular Breakdown
   discountAmount?: number; // Granular Breakdown
+  discountName?: string;
+  discountReason?: string;
   // NABH Quality Indicators
   paymentSettledAt?: Date;
   dischargeAdviceAt?: Date;
@@ -193,6 +195,8 @@ const DischargeRecordSchema: Schema = new Schema(
     bedChargesTotal: { type: Number, default: 0 },
     extraChargesTotal: { type: Number, default: 0 },
     discountAmount: { type: Number, default: 0 },
+    discountName: { type: String, trim: true },
+    discountReason: { type: String, trim: true },
     specialistType: { type: String }, // NEW
     ipdHistory: { type: Array }, // NEW
     // NABH Quality Indicators

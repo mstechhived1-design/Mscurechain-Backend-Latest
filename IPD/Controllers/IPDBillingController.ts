@@ -20,6 +20,7 @@ import { formatPatientDisplayName } from "../../utils/identityResolver.js";
 import PatientProfile from "../../Patient/Models/PatientProfile.js";
 import User from "../../Auth/Models/User.js";
 import { resolveActualTimestamp } from "../../utils/dateUtils.js";
+import { resolveDiscountMeta } from "../../utils/discountMeta.js";
 
 // Helper to calculate total bill breakdown
 export const calculateBillBreakdown = async (admissionId: string) => {
@@ -760,6 +761,8 @@ export const calculateBillBreakdown = async (admissionId: string) => {
     financials: {
       totalBill,
       discount,
+      discountName: admission.discountDetails?.name || "",
+      discountReason: admission.discountDetails?.reason || "",
       finalAmount,
       totalAdvance,
       totalSettlement,
@@ -784,6 +787,7 @@ export const calculateBillBreakdown = async (admissionId: string) => {
     isBillLocked: admission.isBillLocked,
     billLockedAt: admission.billLockedAt,
     status: admission.status,
+    discountDetails: admission.discountDetails || null,
   };
 };
 
@@ -1028,7 +1032,23 @@ export const getBillSummary = asyncHandler(
 );
 
 export const applyDiscount = asyncHandler(async (req: any, res: Response) => {
-  const { admissionId, amount, reason } = req.body;
+  const { admissionId, amount, reason, discountName, discountReason, name } = req.body;
+  const numericAmount = Number(amount || 0);
+  const {
+    discountName: resolvedName,
+    discountReason: resolvedReason,
+    error: discountError,
+  } = resolveDiscountMeta(
+    numericAmount,
+    {
+      discountName: discountName ?? name,
+      discountReason: discountReason ?? reason,
+    },
+    req.user,
+  );
+  if (discountError) {
+    throw new ApiError(400, discountError);
+  }
 
   let admission: any = null;
   if (mongoose.Types.ObjectId.isValid(admissionId)) {
@@ -1043,8 +1063,9 @@ export const applyDiscount = asyncHandler(async (req: any, res: Response) => {
   if (admission.isBillLocked) throw new ApiError(400, "Bill is locked.");
 
   admission.discountDetails = {
-    amount,
-    reason,
+    amount: numericAmount,
+    name: resolvedName,
+    reason: resolvedReason || "",
     approvedBy: req.user._id,
   };
   await admission.save();

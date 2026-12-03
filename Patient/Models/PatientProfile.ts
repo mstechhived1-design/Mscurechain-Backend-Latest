@@ -2,6 +2,18 @@ import mongoose, { Schema } from "mongoose";
 
 import { IPatientProfile } from "../types/index.js";
 
+export function normalizeProfileGender(
+  value: unknown,
+): "male" | "female" | "other" | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === "male" || normalized === "m") return "male";
+  if (normalized === "female" || normalized === "f") return "female";
+  if (normalized === "other") return "other";
+  return undefined;
+}
+
 const patientProfileSchema = new Schema<IPatientProfile>(
   {
     user: {
@@ -30,7 +42,11 @@ const patientProfileSchema = new Schema<IPatientProfile>(
     doctorReference: { type: String },
 
     dob: { type: Date },
-    gender: { type: String, enum: ["male", "female", "other"] },
+    gender: {
+      type: String,
+      enum: ["male", "female", "other"],
+      set: normalizeProfileGender,
+    },
     address: { type: String },
     alternateNumber: { type: String },
     conditions: { type: String, default: "None" },
@@ -75,6 +91,12 @@ patientProfileSchema.virtual("age").get(function (this: IPatientProfile) {
 
 patientProfileSchema.set("toJSON", { virtuals: true });
 patientProfileSchema.set("toObject", { virtuals: true });
+
+patientProfileSchema.pre("validate", function () {
+  if (this.gender !== undefined) {
+    this.gender = normalizeProfileGender(this.gender);
+  }
+});
 
 patientProfileSchema.index({ user: 1 });
 patientProfileSchema.index({ mrn: 1 });

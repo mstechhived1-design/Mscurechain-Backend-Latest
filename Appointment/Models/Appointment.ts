@@ -146,6 +146,8 @@ const appointmentSchema = new Schema<IAppointment>(
       discount: { type: Number, default: 0 },
       discountType: { type: String, default: "flat" },
       discountValue: { type: Number, default: 0 },
+      discountName: { type: String, trim: true },
+      discountReason: { type: String, trim: true },
       paymentMethod: String,
       paymentStatus: {
         type: String,
@@ -166,6 +168,8 @@ const appointmentSchema = new Schema<IAppointment>(
     discount: { type: Number, default: 0 },
     discountType: { type: String, default: "flat" },
     discountValue: { type: Number, default: 0 },
+    discountName: { type: String, trim: true },
+    discountReason: { type: String, trim: true },
     paymentStatus: String,
     paymentMethod: String,
     paymentDetails: Schema.Types.Mixed,

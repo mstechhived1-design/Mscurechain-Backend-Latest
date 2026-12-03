@@ -53,6 +53,8 @@ export interface IPharmaInvoice extends Document {
   isInterState: boolean;
   subTotal: number;
   discountTotal: number;
+  discountName?: string;
+  discountReason?: string;
   taxTotal: number;
   cgst: number;
   sgst: number;
@@ -147,6 +149,8 @@ const invoiceSchema = new Schema<IPharmaInvoice>(
     isInterState: { type: Boolean, default: false },
     subTotal: { type: Number, required: true },
     discountTotal: { type: Number, default: 0 },
+    discountName: { type: String, trim: true },
+    discountReason: { type: String, trim: true },
     taxTotal: { type: Number, default: 0 },
     cgst: { type: Number, default: 0 },
     sgst: { type: Number, default: 0 },

@@ -1226,6 +1226,20 @@ export class HospitalAdminService {
                   ]
                 },
                 discountDetails: { $ifNull: ["$discountDetails", null] },
+                discountName: {
+                  $ifNull: [
+                    "$discountName",
+                    "$discountDetails.name",
+                    ""
+                  ]
+                },
+                discountReason: {
+                  $ifNull: [
+                    "$discountReason",
+                    "$discountDetails.reason",
+                    ""
+                  ]
+                },
                 paymentDetails: "$paymentDetails",
                 type: { $literal: "ipd_final_settlement" },
                 status: { $literal: "completed" },
@@ -1347,6 +1361,12 @@ export class HospitalAdminService {
                 user: "$patient",
                 hospital: 1,
                 amount: { $ifNull: ["$payment.amount", "$amount", 0] },
+                fee: { $ifNull: ["$payment.fee", "$fee", "$payment.totalBillAmount", "$totalBillAmount", "$payment.originalAmount", "$originalAmount", "$payment.amount", "$amount", 0] },
+                totalBillAmount: { $ifNull: ["$payment.totalBillAmount", "$totalBillAmount", "$payment.fee", "$fee", "$payment.amount", "$amount", 0] },
+                discount: { $ifNull: ["$payment.discount", "$discount", 0] },
+                discountAmount: { $ifNull: ["$payment.discount", "$discount", 0] },
+                discountName: { $ifNull: ["$payment.discountName", "$discountName", ""] },
+                discountReason: { $ifNull: ["$payment.discountReason", "$discountReason", ""] },
                 type: { $literal: "appointment_booking" },
                 status: { $literal: "completed" },
                 date: { $ifNull: ["$createdAt", "$updatedAt", "$date"] },
@@ -1560,6 +1580,13 @@ export class HospitalAdminService {
                     "$discountAmount",
                     { $arrayElemAt: ["$transactionLookup.discountAmount", 0] },
                     0
+                  ]
+                },
+                discountName: {
+                  $ifNull: [
+                    "$discountName",
+                    { $arrayElemAt: ["$transactionLookup.discountName", 0] },
+                    ""
                   ]
                 },
                 discountReason: {

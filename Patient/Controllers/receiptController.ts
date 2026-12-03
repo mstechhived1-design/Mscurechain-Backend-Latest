@@ -343,7 +343,9 @@ async function resolveClinicalRecord(
           doc.paidAmount = txn.paidAmount ?? txn.amount ?? doc.paidAmount;
           doc.balance = txn.balance ?? 0;
           doc.totalAmount = txn.amount ?? doc.totalAmount;
-          doc.discount = txn.discountAmount ?? 0;
+          doc.discount = txn.discountAmount ?? doc.discountAmount ?? 0;
+          doc.discountName = txn.discountName || doc.discountName || "";
+          doc.discountReason = txn.discountReason || doc.discountReason || "";
           doc.paymentStatus = (txn.status === "completed" || (doc.balance || 0) <= 0) ? "paid" : "pending";
         }
       }
@@ -462,6 +464,8 @@ async function resolveClinicalRecord(
         doc.paymentSummary = {
           subtotal: doc.subTotal,
           discount: doc.discountTotal,
+          discountName: doc.discountName || "",
+          discountReason: doc.discountReason || "",
           taxableAmount: doc.subTotal - doc.discountTotal - (doc.taxTotal || 0),
           grandTotal: doc.netPayable,
           paidAmount: doc.paid,

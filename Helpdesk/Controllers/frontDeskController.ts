@@ -4,7 +4,7 @@ import asyncHandler from "../../middleware/Error/errorMiddleware.js";
 import ApiError from "../../utils/ApiError.js";
 import User from "../../Auth/Models/User.js";
 import Patient from "../../Patient/Models/Patient.js";
-import PatientProfile from "../../Patient/Models/PatientProfile.js";
+import PatientProfile, { normalizeProfileGender } from "../../Patient/Models/PatientProfile.js";
 import Appointment from "../../Appointment/Models/Appointment.js";
 import DoctorProfile from "../../Doctor/Models/DoctorProfile.js";
 import IPDAdmission from "../../IPD/Models/IPDAdmission.js";
@@ -1168,7 +1168,7 @@ export const updatePatient = asyncHandler(
     if (emergencyContactEmail !== undefined)
       profile.emergencyContactEmail = emergencyContactEmail;
     if (address !== undefined) profile.address = address;
-    if (gender !== undefined) profile.gender = gender;
+    if (gender !== undefined) profile.gender = normalizeProfileGender(gender);
     if (maritalStatus !== undefined) profile.maritalStatus = maritalStatus;
     if (bloodGroup !== undefined) profile.bloodGroup = bloodGroup;
     if (height !== undefined) profile.height = height;

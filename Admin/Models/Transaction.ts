@@ -8,6 +8,7 @@ export interface ITransaction extends Document {
   hospital: Types.ObjectId;
   subtotal?: number;
   discountAmount?: number;
+  discountName?: string;
   discountReason?: string;
   amount: number;
   type: string;
@@ -60,7 +61,8 @@ const transactionSchema = new Schema<ITransaction>({
   },
   subtotal: { type: Number },
   discountAmount: { type: Number, default: 0 },
-  discountReason: { type: String },
+  discountName: { type: String, trim: true },
+  discountReason: { type: String, trim: true },
   amount: { type: Number, required: true },
   type: { type: String, required: true }, // 'lab_test', 'appointment', etc.
   status: {

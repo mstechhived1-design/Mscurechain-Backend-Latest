@@ -102,6 +102,8 @@ export interface IAppointment extends Document {
     discount?: number;
     discountType?: string;
     discountValue?: number;
+    discountName?: string;
+    discountReason?: string;
     paymentMethod?: string;
     paymentStatus?: "pending" | "paid" | "failed" | "not_required" | "Paid";
     receiptNumber?: string;
@@ -118,6 +120,8 @@ export interface IAppointment extends Document {
   discount?: number;
   discountType?: string;
   discountValue?: number;
+  discountName?: string;
+  discountReason?: string;
   paymentStatus?: string;
   paymentMethod?: string;
   paymentDetails?: any;

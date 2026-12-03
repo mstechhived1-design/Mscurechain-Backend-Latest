@@ -9,6 +9,7 @@ import IPDAdvancePayment from "../../IPD/Models/IPDAdvancePayment.js";
 import LabOrder from "../../Lab/Models/LabOrder.js";
 import Transaction from "../../Admin/Models/Transaction.js";
 import { isDateOnlyOrMidnight, isMidnightTimestamp, resolveActualTimestamp } from "../../utils/dateUtils.js";
+import { resolveDiscountMeta } from "../../utils/discountMeta.js";
 
 const cleanString = (val: any, fallback: string = ""): string => {
   if (!val) return fallback;
@@ -212,6 +213,21 @@ export const saveTransactionReport = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
+    const reportDiscountAmt = Number(totals?.discount || 0);
+    const {
+      discountName: resolvedDiscountName,
+      discountReason: resolvedDiscountReason,
+      error: discountError,
+    } = resolveDiscountMeta(reportDiscountAmt, req.body, (req as any).user);
+    if (discountError) {
+      return res.status(400).json({ message: discountError });
+    }
+    const normalizedTotals = {
+      ...totals,
+      discountName: resolvedDiscountName,
+      discountReason: resolvedDiscountReason,
+    };
+
     console.log(`[SAVE DEBUG] Saving report for patient ${patientId} at hospital ${hospitalId}`);
     
     const sanitizedReportData = sanitizeReportData(reportData);
@@ -246,7 +262,7 @@ export const saveTransactionReport = async (req: Request, res: Response) => {
       admissionId: resolvedAdmissionId || undefined,
       templateFormat: resolvedFormat,
       reportData: sanitizedReportData,
-      totals,
+      totals: normalizedTotals,
       generatedBy: generatedBy || "system",
       isOPD: isOPD !== undefined ? isOPD : undefined,
       ...(date ? { date: new Date(date) } : {}),
@@ -470,8 +486,23 @@ export const updateTransactionReport = async (req: Request, res: Response) => {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
+    const reportDiscountAmt = Number(totals?.discount || 0);
+    const {
+      discountName: resolvedDiscountName,
+      discountReason: resolvedDiscountReason,
+      error: discountError,
+    } = resolveDiscountMeta(reportDiscountAmt, req.body, (req as any).user);
+    if (discountError) {
+      return res.status(400).json({ message: discountError });
+    }
+    const normalizedTotals = {
+      ...totals,
+      discountName: resolvedDiscountName,
+      discountReason: resolvedDiscountReason,
+    };
+
     const sanitizedReportData = sanitizeReportData(reportData);
-    const updateData: any = { reportData: sanitizedReportData, totals };
+    const updateData: any = { reportData: sanitizedReportData, totals: normalizedTotals };
     if (isOPD !== undefined) {
       updateData.isOPD = isOPD;
     }

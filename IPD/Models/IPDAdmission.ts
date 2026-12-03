@@ -63,6 +63,7 @@ const ipdAdmissionSchema = new Schema<IIPDAdmission>(
     balanceDue: { type: Number, default: 0 },
     discountDetails: {
       amount: { type: Number, default: 0 },
+      name: { type: String, trim: true },
       reason: { type: String },
       approvedBy: { type: Schema.Types.ObjectId, ref: "User" },
     },
