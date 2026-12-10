@@ -285,8 +285,17 @@ export const getBedDetails = asyncHandler(
     if (!hospital) throw new ApiError(401, "Hospital context required");
 
     const cacheKey = `ipd:bed:details:${id}`;
-    const cachedData = await redisService.get(cacheKey);
-    if (cachedData) return res.json(cachedData);
+    // Hospital-level admission-date edit policy (super-admin toggle). Read fresh on every request,
+    // outside the cached payload, so toggling it takes effect immediately.
+    const policyDoc: any = await Hospital.findById(hospital)
+      .select("allowAdmissionDateEdit admissionDateEditWindowDays")
+      .lean();
+    const admissionDateEdit = {
+      enabled: !!policyDoc?.allowAdmissionDateEdit,
+      windowDays: policyDoc?.admissionDateEditWindowDays || 7,
+    };
+    const cachedData: any = await redisService.get(cacheKey);
+    if (cachedData) return res.json({ ...cachedData, admissionDateEdit });
 
     const bed = await Bed.findOne({ _id: id, hospital }).lean();
     if (!bed) throw new ApiError(404, "Bed not found");
@@ -387,6 +396,9 @@ export const getBedDetails = asyncHandler(
             patient: resolvedPatient || { name: "Unknown Patient" },
             doctor: adm.primaryDoctor || null,
             admissionDate: adm.admissionDate || active.startDate,
+            // createdAt drives the 7-day window in which the admission date may still be corrected
+            admissionCreatedAt: adm.createdAt,
+            admissionStatus: adm.status,
             isBillLocked: adm.isBillLocked,
             billLockedAt: adm.billLockedAt,
             vitals:
@@ -456,7 +468,7 @@ export const getBedDetails = asyncHandler(
 
     const response = { bed, occupancyDetails, success: true };
     await redisService.set(cacheKey, response, 300);
-    res.json(response);
+    res.json({ ...response, admissionDateEdit });
   },
 );
 

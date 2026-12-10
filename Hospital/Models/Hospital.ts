@@ -97,6 +97,10 @@ const hospitalSchema = new Schema<IHospital>(
     ipdPharmaSettings: {
       enabledWards: { type: [String], default: [] },
     },
+    // Super-admin controlled: lets this hospital's staff correct an IPD admission date/time,
+    // for up to `admissionDateEditWindowDays` after the admission was created (1–365 days).
+    allowAdmissionDateEdit: { type: Boolean, default: false },
+    admissionDateEditWindowDays: { type: Number, default: 7, min: 1, max: 365 },
     portalLicenses: {
       type: new Schema({
         masterhelpdesk: { enabled: { type: Boolean, default: false }, startDate: Date, endDate: Date },
