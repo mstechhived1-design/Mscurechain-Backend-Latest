@@ -56,6 +56,8 @@ export interface IHospital extends Document {
   ipdPharmaSettings?: {
     enabledWards: string[];
   };
+  allowAdmissionDateEdit?: boolean;
+  admissionDateEditWindowDays?: number;
   createdBy?: Types.ObjectId | IUser;
   // Per-portal license management
   portalLicenses?: {
