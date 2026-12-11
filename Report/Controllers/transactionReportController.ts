@@ -3,7 +3,6 @@ import { Request, Response } from "express";
 import TransactionReport from "../Models/TransactionReport.js";
 import PatientProfile from "../../Patient/Models/PatientProfile.js";
 import IPDAdmission from "../../IPD/Models/IPDAdmission.js";
-import BedOccupancy from "../../IPD/Models/BedOccupancy.js";
 import IPDExtraCharge from "../../IPD/Models/IPDExtraCharge.js";
 import IPDAdvancePayment from "../../IPD/Models/IPDAdvancePayment.js";
 import LabOrder from "../../Lab/Models/LabOrder.js";
@@ -104,21 +103,13 @@ const syncAllDatabaseUnderlyingCharges = async (admissionRef: any, patientId: an
 
     const admId = admDoc?._id;
 
-    // 1. Sync IPDAdmission & BedOccupancy (Admission & Stay Date)
-    const firstAdmStartDate = reportData.admissions?.[0]?.date;
-    if (firstAdmStartDate && admDoc) {
-      const parsedDate = new Date(firstAdmStartDate);
-      if (!isNaN(parsedDate.getTime())) {
-        admDoc.admissionDate = parsedDate;
-        await admDoc.save();
-
-        await (BedOccupancy.updateMany(
-          { admission: admId },
-          { $set: { startDate: parsedDate } }
-        ) as any)?.unscoped();
-        console.log(`[SYNC DB] Synced IPDAdmission ${admDoc.admissionId} and BedOccupancy to ${parsedDate.toISOString()}`);
-      }
-    }
+    // 1. Admission & bed-stay dates are NOT synced from report data.
+    // Saving/auto-saving a report used to copy the first ward row's date onto IPDAdmission.admissionDate
+    // and onto EVERY BedOccupancy.startDate. A stale or edited row date (e.g. one set after discharge)
+    // then rewrote the real stay: all beds collapsed to the 1-hour minimum, room charges dropped and
+    // reprinted final bills went negative against payments already collected. Room charges are derived
+    // from these records, so they must only change through the IPD flows (admit/transfer/discharge and
+    // the super-admin-controlled admission date correction).
 
     // 2. Sync Services / Nursing Charges (IPDExtraCharge)
     if (Array.isArray(reportData.services) && (admId || patientId)) {
