@@ -468,6 +468,8 @@ export const getHospitalInfrastructure = async (req: Request, res: Response) => 
           restrictedPortals: [],
         },
         devicePermissions: permissions,
+        allowAdmissionDateEdit: !!(hospital as any).allowAdmissionDateEdit,
+        admissionDateEditWindowDays: (hospital as any).admissionDateEditWindowDays || 7,
         portalLicenses: hospital.portalLicenses || {},
         status: hospital.status,
       },
@@ -489,10 +491,18 @@ export const getHospitalInfrastructure = async (req: Request, res: Response) => 
 export const updateHospitalPermissions = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { devicePermissions, geofenceSettings, location } = req.body;
+    const { devicePermissions, geofenceSettings, location, allowAdmissionDateEdit, admissionDateEditWindowDays } = req.body;
 
     const updates: any = {};
     if (devicePermissions) updates.devicePermissions = devicePermissions;
+    if (typeof allowAdmissionDateEdit === "boolean") updates.allowAdmissionDateEdit = allowAdmissionDateEdit;
+    if (admissionDateEditWindowDays !== undefined) {
+      const days = Number(admissionDateEditWindowDays);
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        return res.status(400).json({ success: false, message: "Admission date edit window must be 1 to 365 days" });
+      }
+      updates.admissionDateEditWindowDays = days;
+    }
     if (geofenceSettings) updates.geofenceSettings = geofenceSettings;
     if (location) updates.location = location;
 

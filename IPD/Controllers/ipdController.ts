@@ -1096,7 +1096,7 @@ export const cancelTransferRequest = asyncHandler(
 export const updateAdmissionDetails = asyncHandler(
   async (req: Request, res: Response) => {
     const { id } = req.params; // Admission ID
-    const { reason, clinicalNotes, primaryDoctor } = req.body;
+    const { reason, clinicalNotes, primaryDoctor, admissionDate } = req.body;
     const hospital = (req as any).user.hospital;
 
     const admission = await IPDAdmission.findOne({
@@ -1105,6 +1105,48 @@ export const updateAdmissionDetails = asyncHandler(
     });
 
     if (!admission) throw new ApiError(404, "Admission not found");
+
+    // ── Admission date/time correction ──
+    // Only if the super admin enabled it for this hospital, only within the hospital's edit window
+    // (admissionDateEditWindowDays after the admission was created, default 7), only while the patient
+    // is still admitted, and never into the future. Billing derives the first bed stay from
+    // admissionDate, so this also corrects room charges; the first bed occupancy is moved to match.
+    if (admissionDate !== undefined) {
+      const hospitalDoc: any = await Hospital.findById(hospital)
+        .select("allowAdmissionDateEdit admissionDateEditWindowDays")
+        .lean();
+      if (!hospitalDoc?.allowAdmissionDateEdit) {
+        throw new ApiError(403, "Changing the admission date is not enabled for this hospital.");
+      }
+      const windowDays = hospitalDoc.admissionDateEditWindowDays || 7;
+      const createdAt = new Date((admission as any).createdAt || admission.admissionDate);
+      if (Date.now() - createdAt.getTime() > windowDays * 24 * 60 * 60 * 1000) {
+        throw new ApiError(
+          403,
+          `Admission date can only be changed within ${windowDays} day${windowDays === 1 ? "" : "s"} of the admission being created.`,
+        );
+      }
+      if (admission.status === "Discharged") {
+        throw new ApiError(400, "Admission date cannot be changed after discharge.");
+      }
+
+      const newDate = new Date(admissionDate);
+      if (isNaN(newDate.getTime())) throw new ApiError(400, "Invalid admission date.");
+      if (newDate.getTime() > Date.now() + 60 * 1000) {
+        throw new ApiError(400, "Admission date cannot be in the future.");
+      }
+
+      const firstOccupancy = await BedOccupancy.findOne({ admission: admission._id, hospital }).sort({ startDate: 1 });
+      if (firstOccupancy?.endDate && newDate >= new Date(firstOccupancy.endDate)) {
+        throw new ApiError(400, "Admission date must be before the patient's first bed transfer.");
+      }
+
+      admission.admissionDate = newDate;
+      if (firstOccupancy) {
+        firstOccupancy.startDate = newDate;
+        await firstOccupancy.save();
+      }
+    }
 
     if (reason !== undefined) admission.reason = reason;
     if (clinicalNotes !== undefined) admission.clinicalNotes = clinicalNotes;
