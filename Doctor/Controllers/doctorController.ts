@@ -678,7 +678,8 @@ export const searchDoctors = async (req: Request, res: Response) => {
         select: "name email mobile doctorId avatar image profilePic department",
         options: { unscoped: true } as any,
       })
-      .populate({ path: "hospital", select: "name address hospitalId logo" })
+      // No logo here: some hospitals store it inline (~1.5 MB) and it was copied into every doctor.
+      .populate({ path: "hospital", select: "name address hospitalId" })
       .lean();
 
     // Filter out doctors whose user record is missing/null

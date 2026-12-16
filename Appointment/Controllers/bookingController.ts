@@ -33,6 +33,8 @@ import {
   generateReceiptNumber,
 } from "../../utils/idGenerator.js";
 import MobileAppointment from "../Models/MobileAppointment.js";
+import { cancelMobileAppointment, CancelError, refundSummary } from "../Services/appointmentRefund.js";
+import { pm, reqLang } from "../../utils/patientMessages.js";
 import { resolveDiscountMeta } from "../../utils/discountMeta.js";
 
 dotenv.config();
@@ -1559,6 +1561,51 @@ export const updateAppointmentStatus = asyncHandler(
       ];
       if (!allowedStatuses.includes(status)) {
         return res.status(400).json({ message: "Invalid status" });
+      }
+
+      // ── Who may change this visit ──────────────────────────────────────────
+      // Patients: only cancel, only their own. Staff: only visits at their own hospital.
+      // App bookings (MobileAppointment) are cancelled through the refund service so paid visits are refunded.
+      const role = String((updateReq as any).user?.role || "").toLowerCase();
+      const tenantId = String((updateReq as any).tenantId || "");
+      const anyHospital = ["masterhelpdesk", "super-admin"].includes(role);
+      const isCancel = status === "cancelled" || status === "rejected";
+      const mobileDoc: any = mongoose.Types.ObjectId.isValid(String(id))
+        ? await (MobileAppointment.findById(id).select("hospital patient") as any).unscoped().lean()
+        : null;
+
+      if (role === "patient") {
+        if (!isCancel) return res.status(403).json({ message: pm(reqLang(updateReq), "patientsOnlyCancel") });
+        if (mobileDoc) {
+          try {
+            const lang = reqLang(updateReq);
+            const { appointment: c } = await cancelMobileAppointment({ id: String(id), initiator: "patient", patientUserId: (updateReq as any).user?._id, reason, lang });
+            return res.json({ ...c, refundSummary: refundSummary(c, lang) });
+          } catch (e: any) {
+            if (e instanceof CancelError) return res.status(e.status).json({ message: e.message });
+            throw e;
+          }
+        }
+        const own: any = await (Appointment.findById(id).select("patient") as any).unscoped().lean();
+        if (!own || String(own.patient) !== String((updateReq as any).user?._id)) {
+          return res.status(404).json({ message: "Appointment not found" });
+        }
+      } else {
+        const docHospital = mobileDoc
+          ? mobileDoc.hospital
+          : ((await (Appointment.findById(id).select("hospital") as any).unscoped().lean()) as any)?.hospital;
+        if (!anyHospital && docHospital && tenantId && String(docHospital) !== tenantId) {
+          return res.status(403).json({ message: "This visit belongs to another hospital." });
+        }
+        if (mobileDoc && isCancel) {
+          // Hospital-side cancel of an app booking → always a full refund. Notifications continue below.
+          try {
+            await cancelMobileAppointment({ id: String(id), initiator: "hospital", hospitalId: docHospital, anyHospital: true, reason });
+          } catch (e: any) {
+            if (e instanceof CancelError) return res.status(e.status).json({ message: e.message });
+            throw e;
+          }
+        }
       }
 
       let updateData: any = {

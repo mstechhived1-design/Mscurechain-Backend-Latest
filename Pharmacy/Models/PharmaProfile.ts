@@ -22,6 +22,8 @@ export interface IPharmaProfile extends Document {
     registrationCertificate?: { url: string; publicId: string };
   };
   pharmacyTerms?: string[];
+  /** Medicine orders from the patient app: off until the pharmacy switches them on */
+  appOrders?: { enabled?: boolean; enabledAt?: Date; enabledBy?: mongoose.Types.ObjectId };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -71,6 +73,11 @@ const pharmaProfileSchema = new Schema<IPharmaProfile>(
       registrationCertificate: { url: String, publicId: String },
     },
     pharmacyTerms: [{ type: String }],
+    appOrders: {
+      enabled: { type: Boolean, default: false },
+      enabledAt: Date,
+      enabledBy: { type: Schema.Types.ObjectId, ref: "User" },
+    },
   },
   {
     timestamps: true,

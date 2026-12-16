@@ -1,3 +1,4 @@
+import { PIN_PENDING, PIN_NOT_SET_MESSAGE, getSuperAdminPin, superAdminPinMatches, superAdminSessionSeconds } from "../Services/superAdminPin.js";
 import { Request, Response } from "express";
 import bcrypt from "bcrypt";
 import crypto from "crypto";
@@ -220,10 +221,14 @@ export const loginSuperAdmin = async (req: Request, res: Response) => {
         await clearFailedAttempts(`sa:${identifier}`);
 
         // ✅ SuperAdmin PIN Verification (replaces email-based 2FA)
-        const pin = "6666"; // Static 4-digit PIN
+        // The PIN itself lives only in the environment; the database just records that a check is pending.
+        if (!getSuperAdminPin()) {
+            console.error("[SECURITY] SUPER_ADMIN_PIN is not set (4 digits). Admin sign-in refused.");
+            return res.status(503).json({ message: PIN_NOT_SET_MESSAGE });
+        }
         const pinExpiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
-        superAdmin.otp = pin;
+        superAdmin.otp = PIN_PENDING;
         superAdmin.otpExpiresAt = pinExpiresAt;
         superAdmin.otpAttempts = 0;
         await superAdmin.save();
@@ -270,7 +275,12 @@ export const verifySuperAdminOtp = async (req: Request, res: Response) => {
             return res.status(404).json({ message: "Super Admin not found" });
         }
 
-        if (superAdmin.otp !== otp) {
+        // A PIN check must have been started by a correct password, and must not be stale
+        if (superAdmin.otp !== PIN_PENDING || !superAdmin.otpExpiresAt || superAdmin.otpExpiresAt < new Date()) {
+            return res.status(401).json({ message: "Session expired. Please login again." });
+        }
+
+        if (!superAdminPinMatches(otp)) {
             superAdmin.otpAttempts = (superAdmin.otpAttempts || 0) + 1;
             await superAdmin.save();
 
@@ -304,8 +314,8 @@ export const verifySuperAdminOtp = async (req: Request, res: Response) => {
             refreshToken,
             csrfToken,
             tokens: { accessToken, refreshToken, csrfToken },
-            accessTokenExpiresIn: tokenService.getAccessExpirySeconds(),
-            refreshTokenExpiresIn: tokenService.getRefreshExpirySeconds(),
+            accessTokenExpiresIn: superAdminSessionSeconds(),
+            refreshTokenExpiresIn: superAdminSessionSeconds(),
             user: {
                 id: superAdmin._id.toString(),
                 name: superAdmin.name,
@@ -346,10 +356,12 @@ export const resendSuperAdminOtp = async (req: Request, res: Response) => {
         }
 
         // Reset PIN
-        const pin = "6666";
+        if (!getSuperAdminPin()) {
+            return res.status(503).json({ message: PIN_NOT_SET_MESSAGE });
+        }
         const pinExpiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
-        superAdmin.otp = pin;
+        superAdmin.otp = PIN_PENDING;
         superAdmin.otpExpiresAt = pinExpiresAt;
         superAdmin.otpAttempts = 0;
         await superAdmin.save();

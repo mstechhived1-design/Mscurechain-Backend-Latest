@@ -49,6 +49,9 @@ import billingRoutes from "./IPD/Routes/billingRoutes.js";
 import tvDisplayRoutes from "./Admin/Routes/tvDisplayRoutes.js";
 import bookingRoutes from "./Appointment/Routes/bookingRoutes.js";
 import onlineBookingRoutes from "./Appointment/Routes/onlineBookingRoutes.js";
+import scanRoutes from "./Scan/Routes/scanRoutes.js";
+import videoRoutes from "./Video/videoRoutes.js";
+import sosSettingsRoutes from "./Sos/sosRoutes.js";
 import prescriptionRoutes from "./Prescription/Routes/prescriptionRoutes.js";
 import prescriptionPDFRoutes from "./Prescription/Routes/prescriptionPDFRoutes.js";
 import reportRoutes from "./Report/Routes/reportRoutes.js";
@@ -84,6 +87,7 @@ import { startAppointmentCleanupTask } from "./Appointment/Controllers/bookingCo
 import { startMonitoringTasks } from "./IPD/Controllers/monitoringTask.js";
 import { registerTVSocketHandlers } from "./config/tvSocketHandler.js";
 import { startNotificationScheduler } from "./Appointment/Controllers/notificationScheduler.js";
+import { startRefundScheduler } from "./Appointment/Services/appointmentRefund.js";
 import { checkPortalLicense } from "./middleware/Auth/licenseMiddleware.js";
 import { errorHandler } from "./middleware/Error/errorMiddleware.js";
 import {
@@ -106,6 +110,7 @@ registerTVSocketHandlers(io);
 startAppointmentCleanupTask(io);
 startMonitoringTasks(io);
 startNotificationScheduler();
+startRefundScheduler();
 
 
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -567,6 +572,9 @@ app.use("/api/notifications", notificationRoutes);
 app.use("/api/announcements", announcementRoutes);
 app.use("/api/support", supportRoutes);
 app.use("/api/lab", labRoutes);
+app.use("/api/scans", scanRoutes);
+app.use("/api/video", videoRoutes);
+app.use("/api/sos-settings", sosSettingsRoutes);
 app.use("/api/lab/walk-in", walkInRoutes);
 app.use("/api/ipd/beds", bedRoutes);
 app.use("/api/ipd/billing", billingRoutes);

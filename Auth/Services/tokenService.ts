@@ -9,6 +9,7 @@ export interface TokenPayload {
   hospital?: string;     // primary hospital (legacy)
   hospitalId?: string;   // alias for middleware
   hospitals: string[];
+  sid?: string;          // session id = the refresh-token entry's _id (linked devices)
 }
 
 const IS_PRODUCTION = process.env.NODE_ENV === "production";

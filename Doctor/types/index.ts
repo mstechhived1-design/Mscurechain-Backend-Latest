@@ -23,6 +23,8 @@ export interface IDoctorProfile extends Document {
   specialties?: string[];
   honorific?: 'Mr' | 'Mrs' | 'Ms' | 'Dr';
   consultationFee?: number;
+  rating?: number;
+  reviewCount?: number;
   availability?: IAvailability[];
   qualifications?: string[];
   experienceStart?: Date;

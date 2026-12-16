@@ -44,14 +44,67 @@ export const listHospitals = async (req: Request, res: Response) => {
     // For now a simple filter
     const filter: any = {};
     if (speciality) filter.specialities = speciality;
-    const hospitals = await Hospital.find(filter)
-      .select("name address location phone specialities status branches logo buildingImages website locationLink googleMapLink rating city state pincode establishedYear")
-      .lean()
-      .limit(200);
+    // Logos / building photos are often stored inline as base64 (MBs per hospital). Sending them in
+    // the list made this public endpoint time out on mobile. The database now swaps any inline
+    // image for a short marker, and we hand back a small URL that serves the image on its own.
+    const isInline = (v: string) => ({ $eq: [{ $substrCP: [{ $ifNull: [v, ""] }, 0, 5] }, "data:"] });
+    const hospitals: any[] = await Hospital.aggregate([
+      { $match: filter },
+      { $limit: 200 },
+      {
+        $project: {
+          name: 1, address: 1, location: 1, phone: 1, specialities: 1, status: 1, branches: 1,
+          website: 1, locationLink: 1, googleMapLink: 1, rating: 1, city: 1, state: 1, pincode: 1, establishedYear: 1,
+          logo: { $cond: [isInline("$logo"), INLINE_MARK, "$logo"] },
+          buildingImages: {
+            $map: {
+              input: { $ifNull: ["$buildingImages", []] },
+              as: "img",
+              in: { $cond: [isInline("$$img"), INLINE_MARK, "$$img"] },
+            },
+          },
+        },
+      },
+    ]);
+    const base = `${req.protocol}://${req.get("host")}/api/hospitals`;
+    for (const h of hospitals) {
+      if (h.logo === INLINE_MARK) h.logo = `${base}/${h._id}/photo/logo`;
+      h.buildingImages = (h.buildingImages || []).map((img: string, i: number) =>
+        img === INLINE_MARK ? `${base}/${h._id}/photo/building/${i}` : img,
+      );
+    }
     res.json(hospitals);
   } catch (err) {
     console.error(err);
     res.status(500).json({ message: "Server error" });
+  }
+};
+
+const INLINE_MARK = "__inline__";
+
+/** Public: serve one hospital logo / building photo that is stored inline (base64) as a real image. */
+export const getHospitalPhoto = async (req: Request, res: Response) => {
+  try {
+    const { id, kind, idx } = req.params as { id: string; kind: string; idx?: string };
+    if (!mongoose.Types.ObjectId.isValid(id) || (kind !== "logo" && kind !== "building")) {
+      return res.status(404).end();
+    }
+    const i = Number(idx ?? 0);
+    if (!Number.isInteger(i) || i < 0 || i > 50) return res.status(404).end();
+    const doc: any = await Hospital.findById(id)
+      .select(kind === "logo" ? "logo" : { buildingImages: { $slice: [i, 1] } })
+      .lean();
+    const src: string | undefined = kind === "logo" ? doc?.logo : doc?.buildingImages?.[0];
+    if (!src) return res.status(404).end();
+    if (/^https?:\/\//i.test(src)) return res.redirect(302, src);
+    const m = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(src);
+    if (!m) return res.status(404).end();
+    res.setHeader("Content-Type", m[1]);
+    res.setHeader("Cache-Control", "public, max-age=86400");
+    res.send(Buffer.from(m[2], "base64"));
+  } catch (err) {
+    console.error(err);
+    res.status(500).end();
   }
 };
 

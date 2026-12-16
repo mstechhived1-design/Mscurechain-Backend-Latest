@@ -28,6 +28,8 @@ const PUBLIC_PATHS = [
   "/auth/forgot-password",
   "/auth/reset-password",
   "/auth/refresh",
+  "/auth/qr/start",     // QR login: browser has no session yet (no cookies used)
+  "/auth/qr/poll",
   "/auth/logout",       // Allow crash-recovery logouts without CSRF
   "/auth/logout-all",
   "/auth/superadmin/verify-otp",

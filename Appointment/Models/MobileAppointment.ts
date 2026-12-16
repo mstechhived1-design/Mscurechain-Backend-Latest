@@ -30,6 +30,22 @@ export interface IMobileAppointment extends Document {
   paymentMethod: string;
   razorpayOrderId?: string;
   razorpayPaymentId?: string;
+
+  // Cancellation + refund (see Appointment/Services/appointmentRefund.ts)
+  slotHeld?: boolean; // true while the booking holds its 5-minute slot; cleared on cancel so the slot can be rebooked
+  cancelledAt?: Date;
+  cancelledBy?: "patient" | "hospital";
+  cancelReason?: string;
+  refund?: {
+    status: "not_eligible" | "pending" | "processed" | "failed" | "retrying" | "released";
+    amount: number; // rupees
+    razorpayRefundId?: string;
+    reason?: string; // plain words, shown to the patient
+    initiatedAt?: Date;
+    processedAt?: Date;
+    attempts?: number;
+    lastError?: string;
+  };
   
   status: "Booked" | "Confirmed" | "Arrived" | "In-Progress" | "in-progress" | "Completed" | "completed" | "Cancelled" | "cancelled";
   mrn?: string;
@@ -88,6 +104,21 @@ const MobileAppointmentSchema: Schema = new Schema(
     paymentMethod: { type: String, default: "razorpay" },
     razorpayOrderId: { type: String },
     razorpayPaymentId: { type: String },
+
+    slotHeld: { type: Boolean, default: true },
+    cancelledAt: { type: Date },
+    cancelledBy: { type: String, enum: ["patient", "hospital"] },
+    cancelReason: { type: String },
+    refund: {
+      status: { type: String, enum: ["not_eligible", "pending", "processed", "failed", "retrying", "released"] },
+      amount: { type: Number },
+      razorpayRefundId: { type: String },
+      reason: { type: String },
+      initiatedAt: { type: Date },
+      processedAt: { type: Date },
+      attempts: { type: Number, default: 0 },
+      lastError: { type: String },
+    },
     
     status: { 
       type: String, 
@@ -118,8 +149,12 @@ const MobileAppointmentSchema: Schema = new Schema(
   { timestamps: true }
 );
 
-// Index for concurrency check
-MobileAppointmentSchema.index({ doctor: 1, hospital: 1, date: 1, startTime: 1 }, { unique: true });
+// One live booking per doctor/time. Cancelled bookings release the slot (slotHeld: false) so it can be rebooked.
+// Replaces the old all-rows unique index — run scripts/migrate-mobile-slot-index.ts once per database.
+MobileAppointmentSchema.index(
+  { doctor: 1, hospital: 1, date: 1, startTime: 1 },
+  { unique: true, partialFilterExpression: { slotHeld: true }, name: "unique_live_slot" },
+);
 
 import multiTenancyPlugin from "../../middleware/tenantPlugin.js";
 MobileAppointmentSchema.plugin(multiTenancyPlugin);

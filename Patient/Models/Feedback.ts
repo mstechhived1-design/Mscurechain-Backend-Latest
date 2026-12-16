@@ -4,6 +4,7 @@ import multiTenancyPlugin from "../../middleware/tenantPlugin.js";
 export interface IFeedback extends Document {
   patient: mongoose.Types.ObjectId;
   doctor?: mongoose.Types.ObjectId;
+  appointment?: mongoose.Types.ObjectId; // one rating per visit (patient app)
   hospital: mongoose.Types.ObjectId[];
   rating: number;
   category: string[];
@@ -22,6 +23,7 @@ const feedbackSchema = new Schema<IFeedback>(
       required: true,
     },
     doctor: { type: mongoose.Schema.Types.ObjectId, ref: "DoctorProfile" },
+    appointment: { type: mongoose.Schema.Types.ObjectId },
     hospital: [{
       type: mongoose.Schema.Types.ObjectId,
       ref: "Hospital",
@@ -50,6 +52,8 @@ const feedbackSchema = new Schema<IFeedback>(
   },
   { timestamps: true },
 );
+
+feedbackSchema.index({ appointment: 1 }, { unique: true, sparse: true });
 
 // ✅ FIX: Multi-tenancy plugin for automatic hospital scoping
 feedbackSchema.plugin(multiTenancyPlugin);
