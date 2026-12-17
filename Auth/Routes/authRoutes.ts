@@ -1,8 +1,12 @@
+import { startQrLogin, pollQrLogin, qrLoginInfo, approveQrLogin } from "../Controllers/qrLoginController.js";
 import express from "express";
 import {
   register,
   login,
   refresh,
+  listSessions,
+  revokeSession,
+  revokeOtherSessions,
   logout,
   logoutAll,
   me,
@@ -70,6 +74,16 @@ router.post("/logout", logout);
 
 // ✅ SECURITY: Logout from all devices (requires authentication)
 router.post("/logout-all", protect, logoutAll);
+
+// Linked devices (patients)
+// WhatsApp-style QR login: browser shows QR (public start/poll), phone approves (protected)
+router.post("/qr/start", startQrLogin);
+router.post("/qr/poll", pollQrLogin);
+router.post("/qr/info", protect, qrLoginInfo);
+router.post("/qr/approve", protect, approveQrLogin);
+router.get("/sessions", protect, listSessions);
+router.post("/sessions/logout-others", protect, revokeOtherSessions);
+router.delete("/sessions/:id", protect, revokeSession);
 
 // ✅ SECURITY: Change password (requires current password, revokes all sessions)
 router.post(

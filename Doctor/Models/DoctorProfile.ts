@@ -13,6 +13,9 @@ const doctorProfileSchema = new Schema<IDoctorProfile>(
     honorific: { type: String, enum: ["Mr", "Mrs", "Ms", "Dr"] },
     specialties: [String],
     consultationFee: { type: Number },
+    // Real patient ratings only (average of visit ratings) — never seeded
+    rating: { type: Number },
+    reviewCount: { type: Number, default: 0 },
     availability: [
       {
         days: [String],

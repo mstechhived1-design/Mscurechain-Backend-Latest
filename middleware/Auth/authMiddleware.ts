@@ -7,6 +7,23 @@ import redisService from "../../config/redis.js";
 import { AuthRequest } from "../../Auth/types/index.js";
 import { tokenService } from "../../Auth/Services/tokenService.js";
 
+/** Updates a session's "last active" time at most every 10 minutes (fire-and-forget). */
+const lastTouch = new Map<string, number>();
+const TOUCH_EVERY_MS = 10 * 60 * 1000;
+const touchSession = (userId: string, sid: string, lastActiveAt?: any) => {
+  const now = Date.now();
+  const prev = lastTouch.get(sid) || (lastActiveAt ? new Date(lastActiveAt).getTime() : 0);
+  if (now - prev < TOUCH_EVERY_MS) return;
+  lastTouch.set(sid, now);
+  if (lastTouch.size > 50_000) lastTouch.clear();
+  (Patient.updateOne(
+    { _id: userId, "refreshTokens._id": sid },
+    { $set: { "refreshTokens.$.lastActiveAt": new Date(now) } }
+  ) as any)
+    .unscoped()
+    .catch(() => {});
+};
+
 export const protect = async (
   req: Request,
   res: Response,
@@ -69,6 +86,34 @@ export const protect = async (
         .json({ message: "Account is inaccessible or revoked." });
     }
 
+    // 🔐 Super admin: the token must name a session that still exists (signing out ends it at once).
+    // Older admin tokens without a session id are refused, so they cannot outlive this change.
+    if (String(decoded.role).toLowerCase() === "super-admin") {
+      const sessions: any[] = Array.isArray(user.refreshTokens) ? user.refreshTokens : [];
+      const live = decoded.sid && sessions.some((t: any) => String(t._id) === String(decoded.sid) && new Date(t.expiresAt).getTime() > Date.now());
+      if (!live) {
+        tokenService.clearCookies(res, decoded.hospitalId, decoded.role);
+        return res.status(401).json({ message: "Session ended. Please log in again.", code: "SESSION_REVOKED" });
+      }
+    }
+
+    // 🔐 Linked devices: a patient token must belong to a session that still exists
+    if (String(decoded.role).toLowerCase() === "patient") {
+      const sessions: any[] = Array.isArray(user.refreshTokens) ? user.refreshTokens : [];
+      if (decoded.sid) {
+        const session = sessions.find((t: any) => String(t._id) === String(decoded.sid) && new Date(t.expiresAt).getTime() > Date.now());
+        if (!session) {
+          tokenService.clearCookies(res, decoded.hospitalId, decoded.role);
+          return res.status(401).json({ message: "This device was logged out.", code: "SESSION_REVOKED" });
+        }
+        touchSession(String(user._id), String(decoded.sid), session.lastActiveAt);
+      } else if (user.sessionsRevokedBefore && (decoded.iat || 0) * 1000 < new Date(user.sessionsRevokedBefore).getTime()) {
+        // older token without a session id, issued before "log out other devices"
+        tokenService.clearCookies(res, decoded.hospitalId, decoded.role);
+        return res.status(401).json({ message: "This device was logged out.", code: "SESSION_REVOKED" });
+      }
+    }
+
     // Attach user information
     (req as any).user = user;
     (req as any).user.decoded = decoded;
@@ -103,6 +148,18 @@ export const authorize = (...roles: string[]) => {
   };
 };
 
+/** For the roles with session tracking: is the session this token names still there? */
+const sessionStillLive = (decoded: any, user: any): boolean => {
+  const role = String(decoded?.role || "").toLowerCase();
+  if (role !== "super-admin" && role !== "patient") return true;
+  const sessions: any[] = Array.isArray(user?.refreshTokens) ? user.refreshTokens : [];
+  if (decoded.sid) {
+    return sessions.some((t: any) => String(t._id) === String(decoded.sid) && new Date(t.expiresAt).getTime() > Date.now());
+  }
+  if (role === "super-admin") return false; // admin tokens must name a session
+  return !(user?.sessionsRevokedBefore && (decoded.iat || 0) * 1000 < new Date(user.sessionsRevokedBefore).getTime());
+};
+
 export const optionalProtect = async (
   req: Request,
   res: Response,
@@ -129,7 +186,8 @@ export const optionalProtect = async (
 
     const cachedUser = await redisService.get<any>(cacheKey);
     if (cachedUser && cachedUser.status === "active") {
-      (req as any).user = cachedUser;
+      // a signed-out session is treated as "not signed in"
+      if (sessionStillLive(decoded, cachedUser)) (req as any).user = cachedUser;
       return next();
     }
 
@@ -143,7 +201,7 @@ export const optionalProtect = async (
       user = await SuperAdmin.findById(userId).lean();
     else user = await (User.findById(userId).lean() as any).unscoped();
 
-    if (user && user.status === "active") {
+    if (user && user.status === "active" && sessionStillLive(decoded, user)) {
       user.id = user._id.toString();
       (req as any).user = user;
     }

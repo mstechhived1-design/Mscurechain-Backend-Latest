@@ -9,6 +9,7 @@ import upload from "../../middleware/Upload/upload.js";
 import {
   createHospital,
   listHospitals,
+  getHospitalPhoto,
   getHospital,
   patchHospital,
   addBranch,
@@ -116,6 +117,7 @@ router.patch(
 
 // ... existing imports
 
+router.get("/:id/photo/:kind{/:idx}", getHospitalPhoto);
 router.get("/:id", getHospital);
 router.patch(
   "/:id",

@@ -90,6 +90,10 @@ export interface ITestParameter extends Document {
 }
 
 export interface ILabOrder extends Document {
+  source?: string;
+  preferredVisitDate?: Date;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
   patient: Types.ObjectId | IUser;
   globalPatientId?: Types.ObjectId;
   doctor: Types.ObjectId | IUser;

@@ -129,7 +129,7 @@ export const resolveTenant = async (
         const hId = new Types.ObjectId(requestedHospitalId);
 
         // VALIDATION: Ensure the hospital actually exists
-        const hospitalExists = await (Hospital.findOne({ _id: hId }) as any).unscoped();
+        const hospitalExists = await (Hospital.findOne({ _id: hId }).select("_id").lean() as any).unscoped(); // existence check only: don't pull the whole (large) hospital record
         if (!hospitalExists) {
           return res
             .status(404)

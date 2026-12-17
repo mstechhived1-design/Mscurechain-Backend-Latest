@@ -49,6 +49,13 @@ const hospitalSchema = new Schema<IHospital>(
     specialities: [String],
     services: [String],
     ambulanceAvailability: { type: Boolean, default: false },
+    // App SOS: off until the hospital's admin agrees to receive emergency alerts from the patient app
+    appSos: {
+      enabled: { type: Boolean, default: false },
+      phone: { type: String, default: "" }, // 24x7 emergency desk number shown to patients
+      enabledAt: Date,
+      enabledBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    },
     rating: Number,
     website: String,
     locationLink: String,

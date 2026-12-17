@@ -84,7 +84,14 @@ export const updateProfile = async (req: Request, res: Response) => {
       if (name) updates.name = name;
       if (email) updates.email = email;
       if (avatarInput) updates.avatar = avatarInput;
-      if (updateReq.body.mobile) updates.mobile = updateReq.body.mobile;
+      // The mobile number is the login and the family link: it can't be changed here without OTP verification
+      if (updateReq.body.mobile) {
+        const cur: any = await (Patient.findById(updateReq.user!._id).select("mobile") as any).unscoped().lean();
+        const norm = (v: any) => String(v || "").replace(/\D/g, "").slice(-10);
+        if (cur && norm(updateReq.body.mobile) !== norm(cur.mobile)) {
+          return res.status(400).json({ success: false, message: "To change your mobile number, please contact the hospital help desk." });
+        }
+      }
       if (updateReq.body.age) updates.age = Number(updateReq.body.age);
       if (updateReq.body.gender) updates.gender = updateReq.body.gender;
       
@@ -769,7 +776,8 @@ export const switchFamilyMember = async (req: Request, res: Response) => {
 
     // 3. Security Check: Allow switch if:
     //    (a) Same mobile number (primary member), OR
-    //    (b) Target's mobile is empty/undefined (dependent added via family), OR
+    //    (b) [removed] "target has no mobile" used to allow anyone in — app-added family members
+    //        always carry this mobile, so no-mobile records must be linked by the hospital instead
     //    (c) Target's emergencyContactPhone matches current user's mobile (linked family)
     //    (d) The target's mobile matches current user's mobile
     const currentMobile = (currentUser.mobile || "").replace(/\D/g, "");
@@ -777,12 +785,11 @@ export const switchFamilyMember = async (req: Request, res: Response) => {
     const targetEmergency = (targetPatient.emergencyContactPhone || "").replace(/\D/g, "");
 
     const sameMobile = currentMobile && targetMobile && currentMobile === targetMobile;
-    const targetIsDependent = !targetMobile; // dependent added via Add Family Member (no own mobile)
     const emergencyMatches = currentMobile && targetEmergency && currentMobile === targetEmergency;
 
     // Also check if there is a PatientProfile for the target that was linked to this user's mobile
     let profileLinkVerified = false;
-    if (!sameMobile && !targetIsDependent && !emergencyMatches) {
+    if (!sameMobile && !emergencyMatches) {
       // Check if they share any hospital and both are patients
       // This verifies the target was genuinely added as a family member from this account
       try {
@@ -805,8 +812,8 @@ export const switchFamilyMember = async (req: Request, res: Response) => {
       }
     }
 
-    if (!sameMobile && !targetIsDependent && !emergencyMatches && !profileLinkVerified) {
-      console.warn(`[switchFamilyMember] Mobile mismatch: current=${currentMobile} target=${targetMobile} emergency=${targetEmergency}`);
+    if (!sameMobile && !emergencyMatches && !profileLinkVerified) {
+      console.warn(`[switchFamilyMember] Refused: profile ${String(targetPatient._id)} is not linked to this mobile`);
       return res.status(403).json({
         success: false,
         message: "Unauthorized: Profile is not linked to this family mobile number",

@@ -1,3 +1,4 @@
+import { PIN_PENDING, PIN_NOT_SET_MESSAGE, getSuperAdminPin, superAdminSessionSeconds } from "../Services/superAdminPin.js";
 import { Request, Response } from "express";
 import { validationResult } from "express-validator";
 import { v4 as uuidv4 } from "uuid";
@@ -12,6 +13,7 @@ import Hospital from "../../Hospital/Models/Hospital.js";
 import AuthLog from "../Models/AuthLog.js";
 import { AuthRequest, IUser } from "../types/index.js";
 import redisService from "../../config/redis.js";
+import mongoose from "mongoose";
 import {
   recordFailedAttempt,
   clearFailedAttempts,
@@ -59,6 +61,20 @@ const extractRefreshTokenFromReq = (req: Request): string | undefined => {
   return undefined;
 };
 
+/** Human-readable device label for "Linked devices" (from app headers, else the browser user-agent). */
+export const describeDevice = (req: Request, opts: { trustAppHeader?: boolean } = {}): { deviceName: string; platform: string } => {
+  const clip = (v: any, n = 60) => String(v || "").replace(/[^\w .,()+\-'/]/g, "").trim().slice(0, n);
+  const hdrName = opts.trustAppHeader === false ? "" : clip(req.headers["x-device-name"]);
+  const hdrPlatform = clip(req.headers["x-device-platform"], 20).toLowerCase();
+  if (hdrName) return { deviceName: hdrName, platform: hdrPlatform || "app" };
+  const ua = String(req.headers["user-agent"] || "");
+  const browser = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "";
+  const os = /iPhone|iPad/.test(ua) ? "iPhone" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  if (browser) return { deviceName: os ? `${browser} on ${os}` : browser, platform: "web" };
+  if (/okhttp|Expo|CFNetwork|Dalvik/i.test(ua)) return { deviceName: os || "MSCureChain app", platform: os === "iPhone" ? "ios" : os === "Android" ? "android" : "app" };
+  return { deviceName: "Unknown device", platform: "unknown" };
+};
+
 // Helper: sign tokens and handle cookies
 export const handleAuthResponse = async (res: Response, user: any, req: Request, hospitalIdOverride?: string | null) => {
   const userId = (user._id || user.id).toString();
@@ -76,28 +92,40 @@ export const handleAuthResponse = async (res: Response, user: any, req: Request,
 
   const isNative = isNativeClient(req);
 
+  // Super admin sessions are short (default 12 hours); everyone else keeps the app-wide session length
+  const adminSeconds = user.role === "super-admin" ? superAdminSessionSeconds() : undefined;
+  const adminMs = adminSeconds ? adminSeconds * 1000 : undefined;
+
+  // One session id per login; it lives in the token and on the refresh-token entry (linked devices)
+  const sessionId = new mongoose.Types.ObjectId();
   const { accessToken, refreshToken } = tokenService.generateTokens({
     _id: userId,
     role: user.role,
     hospitalId: primaryHospital,
     hospitals: hospitals.filter((h: any) => h).map((h: any) => (h._id || h).toString()),
-  }, isNative);
+    sid: sessionId.toString(),
+  }, isNative, adminSeconds);
 
   const csrfToken = uuidv4();
   const refreshTokenHash = tokenService.hashToken(refreshToken);
   const now = new Date();
-  const expiresAt = new Date(now.getTime() + tokenService.getRefreshExpiryMs(isNative));
+  const expiresAt = new Date(now.getTime() + (adminMs ?? tokenService.getRefreshExpiryMs(isNative)));
 
   // 1. Update Database (Refresh Token Array) — allow unlimited concurrent sessions across web/.exe/.apk
   const updatedTokens = (user.refreshTokens || []).filter((t: any) => new Date(t.expiresAt) > now);
   updatedTokens.push({
+    _id: sessionId,
     tokenHash: refreshTokenHash,
     createdAt: now,
-    expiresAt: expiresAt
+    expiresAt: expiresAt,
+    ...describeDevice(req),
+    lastActiveAt: now,
   });
 
   user.refreshTokens = updatedTokens;
   await user.save();
+  // the auth cache must see the new session immediately (linked-devices check)
+  await redisService.del(`auth:user:v2:${userId}`).catch(() => {});
 
   // 2. Auth Log
   try {
@@ -120,9 +148,9 @@ export const handleAuthResponse = async (res: Response, user: any, req: Request,
   }
 
   // 3. Cookies
-  tokenService.setRefreshCookie(res, refreshToken, user.role, isNative, req);
-  tokenService.setAccessCookie(res, accessToken, primaryHospital, user.role, isNative, req);
-  tokenService.setCsrfCookie(res, csrfToken, primaryHospital, user.role, isNative, req);
+  tokenService.setRefreshCookie(res, refreshToken, user.role, isNative, req, adminMs);
+  tokenService.setAccessCookie(res, accessToken, primaryHospital, user.role, isNative, req, adminMs);
+  tokenService.setCsrfCookie(res, csrfToken, primaryHospital, user.role, isNative, req, adminMs);
 
   logAudit(`Login Success`, { 
     userId: userId || "unknown", 
@@ -496,10 +524,14 @@ export const login = async (req: Request, res: Response) => {
 
         if (isMatch) {
           // ✅ SuperAdmin PIN Verification (replaces email-based 2FA)
-          const pin = "6666"; // Static 4-digit PIN
+          // The PIN itself lives only in the environment; the database just records that a check is pending.
+          if (!getSuperAdminPin()) {
+            console.error("[SECURITY] SUPER_ADMIN_PIN is not set (4 digits). Admin sign-in refused.");
+            return res.status(503).json({ message: PIN_NOT_SET_MESSAGE });
+          }
           const pinExpiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes
 
-          superAdmin.otp = pin;
+          superAdmin.otp = PIN_PENDING;
           superAdmin.otpExpiresAt = pinExpiresAt;
           superAdmin.otpAttempts = 0;
           await superAdmin.save();
@@ -816,24 +848,31 @@ export const refresh = async (req: Request, res: Response) => {
     const remainingSeconds = Math.max(60, Math.floor(remainingMs / 1000));
     const isNative = isNativeClient(req);
 
+    const sessionId = currentTokenValid._id || new mongoose.Types.ObjectId();
     const { accessToken, refreshToken } = tokenService.generateTokens({
       _id: userId,
       role: user.role,
       hospitalId: payload.hospitalId,
       hospitals: user.hospitals || (user.hospital ? [user.hospital] : []),
+      sid: sessionId.toString(),
     }, isNative, remainingSeconds);
 
     const newRefreshHash = tokenService.hashToken(refreshToken);
 
     const rotatedTokens = validTokens.filter((t: any) => t.tokenHash !== hashedOld);
     rotatedTokens.push({
+      _id: sessionId, // same session keeps the same id across refreshes
       tokenHash: newRefreshHash,
       createdAt: currentTokenValid.createdAt || now,
       expiresAt: fixedExpiresAt,
+      deviceName: currentTokenValid.deviceName || describeDevice(req).deviceName,
+      platform: currentTokenValid.platform || describeDevice(req).platform,
+      lastActiveAt: now,
     });
 
     user.refreshTokens = rotatedTokens;
     await user.save();
+    await redisService.del(`auth:user:v2:${userId}`).catch(() => {});
 
     const newCsrfToken = uuidv4();
     const resultPayload: RefreshResultPayload = {
@@ -868,6 +907,25 @@ export const refresh = async (req: Request, res: Response) => {
 export const logout = async (req: Request, res: Response) => {
   const refreshToken = extractRefreshTokenFromReq(req);
 
+  // End the session named in the access token too, so signing out works even when the
+  // client did not send its refresh token (the access token stops working straight away).
+  try {
+    const bearer = req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.split(" ")[1] : req.cookies?.accessToken;
+    if (bearer) {
+      const access: any = tokenService.verifyAccessToken(bearer);
+      if (access?.sid && mongoose.isValidObjectId(access.sid)) {
+        const accessModel: any = access.role === "patient" ? Patient : access.role === "super-admin" ? SuperAdmin : User;
+        await (accessModel.updateOne(
+          { _id: access._id },
+          { $pull: { refreshTokens: { _id: new mongoose.Types.ObjectId(String(access.sid)) } } }
+        ) as any).unscoped();
+        await redisService.del(`auth:user:v2:${access._id}`).catch(() => {});
+      }
+    }
+  } catch {
+    // an expired or invalid access token has nothing left to end
+  }
+
   if (refreshToken) {
     try {
       const payload = tokenService.verifyRefreshToken(refreshToken);
@@ -882,6 +940,7 @@ export const logout = async (req: Request, res: Response) => {
         { _id: userId },
         { $pull: { refreshTokens: { tokenHash: hashedToken } } }
       ) as any).unscoped();
+      await redisService.del(`auth:user:v2:${userId}`).catch(() => {});
 
       // ✅ Update AuthLog with Logout Time & Duration
       try {
@@ -1639,4 +1698,113 @@ export const resetPassword = async (req: Request, res: Response): Promise<void> 
     console.error("Reset Password Error:", error);
     res.status(500).json({ success: false, message: error?.message || "Failed to reset password." });
   }
+};
+
+
+// ─── Linked devices (patients) ────────────────────────────────────────────────
+const sessionView = (t: any, currentSid?: string) => ({
+  id: String(t._id),
+  deviceName: t.deviceName || "Unknown device",
+  platform: t.platform || "unknown",
+  createdAt: t.createdAt,
+  lastActiveAt: t.lastActiveAt || t.createdAt,
+  current: !!currentSid && String(t._id) === currentSid,
+});
+
+/** GET /api/auth/sessions — devices where this patient is logged in. */
+export const listSessions = async (req: AuthRequest, res: Response) => {
+  try {
+    if (req.user?.role !== "patient") return res.status(403).json({ message: "Only available for patients." });
+    const userId = String(req.user._id || req.user.id);
+    const user: any = await (Patient.findById(userId).select("refreshTokens") as any).unscoped().lean();
+    const now = Date.now();
+    const currentSid = (req.user as any).decoded?.sid;
+    const sessions = (user?.refreshTokens || [])
+      .filter((t: any) => new Date(t.expiresAt).getTime() > now)
+      .map((t: any) => sessionView(t, currentSid))
+      .sort((a: any, b: any) => Number(b.current) - Number(a.current) || new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime());
+    res.json({ sessions, currentKnown: !!currentSid });
+  } catch (err) {
+    logError("List sessions error", err, { userId: req.user?._id });
+    res.status(500).json({ message: "Could not load your devices." });
+  }
+};
+
+/** DELETE /api/auth/sessions/:id — log out one other device. */
+export const revokeSession = async (req: AuthRequest, res: Response) => {
+  try {
+    if (req.user?.role !== "patient") return res.status(403).json({ message: "Only available for patients." });
+    const userId = String(req.user._id || req.user.id);
+    const id = String(req.params.id || "");
+    if (!mongoose.Types.ObjectId.isValid(id)) return res.status(400).json({ message: "Invalid device." });
+    if ((req.user as any).decoded?.sid === id) {
+      return res.status(400).json({ message: "Use Log out to sign out of this device." });
+    }
+    const r: any = await (Patient.updateOne({ _id: userId }, { $pull: { refreshTokens: { _id: new mongoose.Types.ObjectId(id) } } }) as any).unscoped();
+    await redisService.del(`auth:user:v2:${userId}`).catch(() => {});
+    if (!r?.modifiedCount) return res.status(404).json({ message: "That device is already logged out." });
+    logAudit("Session revoked", { userId, sessionId: id });
+    res.json({ message: "Device logged out." });
+  } catch (err) {
+    logError("Revoke session error", err, { userId: req.user?._id });
+    res.status(500).json({ message: "Could not log out that device." });
+  }
+};
+
+/** POST /api/auth/sessions/logout-others — keep only this device. */
+export const revokeOtherSessions = async (req: AuthRequest, res: Response) => {
+  try {
+    if (req.user?.role !== "patient") return res.status(403).json({ message: "Only available for patients." });
+    const userId = String(req.user._id || req.user.id);
+    const currentSid = (req.user as any).decoded?.sid;
+    const keep = currentSid && mongoose.Types.ObjectId.isValid(currentSid) ? [new mongoose.Types.ObjectId(currentSid)] : [];
+    await (Patient.updateOne(
+      { _id: userId },
+      {
+        $pull: { refreshTokens: { _id: { $nin: keep } } },
+        // Older tokens without a session id are cut off too
+        $set: { sessionsRevokedBefore: new Date() },
+      }
+    ) as any).unscoped();
+    await redisService.del(`auth:user:v2:${userId}`).catch(() => {});
+    logAudit("Other sessions revoked", { userId });
+    res.json({ message: "Logged out of all other devices." });
+  } catch (err) {
+    logError("Revoke other sessions error", err, { userId: req.user?._id });
+    res.status(500).json({ message: "Could not log out other devices." });
+  }
+};
+
+
+/**
+ * Issue a new patient session for ANOTHER device (QR "link a device").
+ * Same token + refresh-entry shape as a normal login; device info is the web browser that showed the QR.
+ */
+export const issuePatientSessionForDevice = async (patientId: string, device: { deviceName: string; platform: string }) => {
+  const user: any = await (Patient.findById(patientId) as any).unscoped();
+  if (!user || user.status !== "active") throw new Error("ACCOUNT_INACTIVE");
+  const hospitals = user.hospitals || (user.hospital ? [user.hospital] : []);
+  let primaryHospital = (user.hospital?._id || user.hospital || hospitals?.[0]?._id || hospitals?.[0])?.toString() || null;
+  if (primaryHospital === "global") primaryHospital = null;
+  const sessionId = new mongoose.Types.ObjectId();
+  const { accessToken, refreshToken } = tokenService.generateTokens({
+    _id: String(user._id),
+    role: user.role,
+    hospitalId: primaryHospital as any,
+    hospitals: hospitals.filter((h: any) => h).map((h: any) => (h._id || h).toString()),
+    sid: sessionId.toString(),
+  }, false);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + tokenService.getRefreshExpiryMs(false));
+  const tokens = (user.refreshTokens || []).filter((t: any) => new Date(t.expiresAt) > now);
+  tokens.push({ _id: sessionId, tokenHash: tokenService.hashToken(refreshToken), createdAt: now, expiresAt, deviceName: device.deviceName, platform: device.platform, lastActiveAt: now });
+  user.refreshTokens = tokens;
+  await user.save();
+  await redisService.del(`auth:user:v2:${String(user._id)}`).catch(() => {});
+  logAudit("QR device linked", { userId: String(user._id), sessionId: String(sessionId), device: device.deviceName });
+  return {
+    accessToken,
+    refreshToken,
+    user: { _id: String(user._id), name: user.name, role: user.role, mobile: user.mobile },
+  };
 };

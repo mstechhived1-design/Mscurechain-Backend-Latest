@@ -1,4 +1,6 @@
 import { Request, Response } from "express";
+import { refundSummary } from "../../Appointment/Services/appointmentRefund.js";
+import { reqLang } from "../../utils/patientMessages.js";
 import mongoose from "mongoose";
 import Appointment from "../../Appointment/Models/Appointment.js";
 import Prescription from "../../Prescription/Models/Prescription.js";
@@ -16,6 +18,7 @@ import { PatientRequest } from "../types/index.js";
 import patientService from "../../services/patient.service.js";
 import MobileAppointment from "../../Appointment/Models/MobileAppointment.js";
 import User from "../../Auth/Models/User.js";
+import Patient from "../Models/Patient.js";
 import { sanitizePatientName } from "../../utils/sanitizer.js";
 import { Jimp } from "jimp";
 import _jsQR from "jsqr";
@@ -205,7 +208,9 @@ export const getPatientAppointments = async (req: Request, res: Response) => {
 
     console.log(`[getPatientAppointments] Found ${appointments.length} legacy and ${mobileAppointments.length} mobile appointments`);
 
-    const merged = [...appointments, ...mobileAppointments].sort(
+    // App bookings carry their refund state in plain words; the app cancels them via /mobile/appointments/:id/cancel.
+    const appBookings = mobileAppointments.map((m: any) => ({ ...m, isAppBooking: true, refundSummary: refundSummary(m, reqLang(req)) }));
+    const merged = [...appointments, ...appBookings].sort(
       (a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime()
     );
 
@@ -1053,7 +1058,12 @@ export const getPatientDashboardData = async (req: Request, res: Response) => {
         .populate({ path: "user", select: "name email mobile role avatar age gender height weight bloodGroup address allergies conditions emergencyContactName emergencyContactPhone emergencyContactRelation" })
         .populate("hospital", "name address logo")
         .lean(),
-      User.findById(userId).select("name email mobile role avatar age gender height weight bloodGroup address allergies conditions emergencyContactName emergencyContactPhone emergencyContactRelation").lean(),
+      // Mobile-registered patients live in the Patient collection, not User
+      (async () => {
+        const fields = "name email mobile role avatar age gender height weight bloodGroup address allergies conditions emergencyContactName emergencyContactPhone emergencyContactRelation";
+        const u = await User.findById(userId).select(fields).lean();
+        return u || (await Patient.findById(userId).select(fields).lean());
+      })(),
       (async () => {
         const profiles = await (PatientProfile.find({ user: userId }) as any).unscoped().select("_id").lean();
         const profileIds = (profiles || []).map(p => p._id);
@@ -1303,8 +1313,8 @@ export const getPatientDashboardData = async (req: Request, res: Response) => {
       success: true,
       data: {
         user: {
-          ...((currentUser as any) || user),
-          name: sanitizePatientName(((currentUser as any) || user).name),
+          ...((currentUser as any) || user || {}),
+          name: sanitizePatientName(((currentUser as any) || user || {}).name),
         },
         profile: activeProfile,
         appointments: {

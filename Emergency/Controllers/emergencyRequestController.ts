@@ -12,7 +12,7 @@ import User from "../../Auth/Models/User.js";
 import { createNotification } from "../../Notification/Controllers/notificationController.js";
 
 // Helper to notify all helpdesk users of target hospitals
-const notifyHelpdesks = async (hospitals: any[], emergencyRequest: any, sender: any, senderModel: "User" | "Patient") => {
+export const notifyHelpdesks = async (hospitals: any[], emergencyRequest: any, sender: any, senderModel: "User" | "Patient") => {
   try {
     for (const hospitalId of hospitals) {
       // Find all helpdesk users for this hospital
@@ -193,10 +193,10 @@ export const createPatientEmergencyRequest = async (
         .json({ message: "At least one target hospital ID is required" });
     }
 
-    // Get target hospitals
-    const hospitals = await Hospital.find({ _id: { $in: targetIds } });
+    // Get target hospitals — only those whose admin agreed to receive app SOS alerts
+    const hospitals = await Hospital.find({ _id: { $in: targetIds }, "appSos.enabled": true });
     if (hospitals.length === 0) {
-      return res.status(404).json({ message: "No valid hospitals found" });
+      return res.status(400).json({ code: "NO_SOS_HOSPITAL", message: "These hospitals don't take emergency alerts from the app yet. Please call 108." });
     }
 
     // Create request

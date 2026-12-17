@@ -40,6 +40,8 @@ export interface IHospital extends Document {
   specialities?: string[];
   services?: string[];
   ambulanceAvailability?: boolean;
+  /** App SOS: hospital agreed to receive emergency alerts from the patient app */
+  appSos?: { enabled?: boolean; phone?: string; enabledAt?: Date; enabledBy?: any };
   rating?: number;
   website?: string;
   locationLink?: string;

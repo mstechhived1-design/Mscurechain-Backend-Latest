@@ -48,8 +48,14 @@ const patientSchema = new Schema<IPatient>(
         tokenHash: { type: String, required: true },
         createdAt: { type: Date, default: Date.now },
         expiresAt: { type: Date, required: true },
+        // Linked devices: what & where this session is (no IP / location stored)
+        deviceName: { type: String },
+        platform: { type: String },
+        lastActiveAt: { type: Date },
       },
     ],
+    // Tokens issued before this time without a session id are rejected ("log out other devices")
+    sessionsRevokedBefore: { type: Date },
   },
   { timestamps: true },
 );

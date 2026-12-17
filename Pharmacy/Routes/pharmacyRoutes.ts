@@ -1,3 +1,4 @@
+import { appOrdersList, appOrderReview, appOrderStatus, appOrdersSettingsGet, appOrdersSettingsPut } from "../Controllers/pharmacyAppController.js";
 import express from "express";
 import mongoose from "mongoose";
 import { protect } from "../../middleware/Auth/authMiddleware.js";
@@ -316,6 +317,13 @@ router.use(
 );
 router.use(requireTenant);
 router.use(injectPharmacy);
+
+// Medicine orders from the patient app (pharmacist review → payment → pack → pickup)
+router.get("/app-orders/settings", appOrdersSettingsGet);
+router.put("/app-orders/settings", appOrdersSettingsPut);
+router.get("/app-orders", appOrdersList);
+router.post("/app-orders/:id/review", appOrderReview);
+router.post("/app-orders/:id/status", appOrderStatus);
 
 // Inventory
 router.get("/products/export", exportProductsToExcel);

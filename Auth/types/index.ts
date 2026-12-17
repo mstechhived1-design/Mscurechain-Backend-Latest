@@ -112,7 +112,11 @@ export interface IPatient extends Document {
     tokenHash: string;
     createdAt: Date;
     expiresAt: Date;
+    deviceName?: string;
+    platform?: string;
+    lastActiveAt?: Date;
   }[];
+  sessionsRevokedBefore?: Date;
 
   // Global Clinical Data
   height?: number;

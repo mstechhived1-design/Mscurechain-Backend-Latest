@@ -84,6 +84,11 @@ const labOrderSchema = new Schema<ILabOrder>(
       default: "pending",
     },
     invoiceId: { type: mongoose.Schema.Types.ObjectId, ref: "Transaction" },
+    // Patient self-booking (MSCureChain app)
+    source: { type: String }, // "patient_app" when booked by the patient
+    preferredVisitDate: { type: Date },
+    razorpayOrderId: { type: String },
+    razorpayPaymentId: { type: String },
     sampleCollectedAt: Date,
     resultsEnteredAt: Date,
     completedAt: Date,

@@ -33,6 +33,9 @@ export interface IEmergencyRequest extends Document {
   completedAt?: Date;
   cancelledAt?: Date;
   cancellationReason?: string;
+  location?: { lat?: number; lng?: number; accuracy?: number };
+  mapLink?: string;
+  source?: string;
   notes?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -111,6 +114,10 @@ const emergencyRequestSchema = new Schema<IEmergencyRequest>(
     cancelledAt: Date,
     cancellationReason: String,
     notes: String,
+    // Where the patient was when they pressed SOS (from the phone's GPS)
+    location: { lat: Number, lng: Number, accuracy: Number },
+    mapLink: String,
+    source: { type: String, default: "" }, // "patient_app_sos"
   },
   { timestamps: true },
 );
